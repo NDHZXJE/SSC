@@ -416,6 +416,7 @@ export default {
  "Cục chưa có mô hình hiệu chuẩn được duyệt nên chưa tính được ứng suất.": "承認済みの校正モデルがないため、応力はまだ計算できません。",
  "Lịch sử": "履歴",
  "ρ trung bình": "平均 ρ",
+ "Us trung bình (V)": "平均 Us (V)",
  "Mỗi điểm là trung bình {n} giây.": "各点は {n} 秒平均です。",
  "Xuất dữ liệu khoảng này cho AI / phân tích:": "この範囲をAI・解析用にエクスポート:",
  "CSV gốc 100 mẫu/s": "生データCSV 100 サンプル/秒",

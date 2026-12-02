@@ -416,6 +416,7 @@ export default {
  "Cục chưa có mô hình hiệu chuẩn được duyệt nên chưa tính được ứng suất.": "This block has no approved calibration model, so stress cannot be computed yet.",
  "Lịch sử": "History",
  "ρ trung bình": "mean ρ",
+ "Us trung bình (V)": "mean Us (V)",
  "Mỗi điểm là trung bình {n} giây.": "Each point is a {n}-second average.",
  "Xuất dữ liệu khoảng này cho AI / phân tích:": "Export this range for AI / analysis:",
  "CSV gốc 100 mẫu/s": "Raw CSV 100 samples/s",
