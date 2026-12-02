@@ -342,7 +342,7 @@ async def series(sid: int, start: datetime | None = None, end: datetime | None =
     else:
         src = "samples"
     sql = f"""SELECT {db.bucket_expr(b)} AS t, avg(rho) AS rho, min(rho) AS rho_min, max(rho) AS rho_max,
-                     avg(stress) AS stress, avg(rs) AS rs, avg(temp) AS temp, avg(rh) AS rh
+                     avg(stress) AS stress, avg(rs) AS rs, avg(us) AS us, avg(up) AS up, avg(temp) AS temp, avg(rh) AS rh
               FROM {src} WHERE sensor_id = $1 AND time >= $2 AND time < $3
               GROUP BY 1 ORDER BY 1"""
     async with db.pool.acquire() as con:
@@ -350,7 +350,7 @@ async def series(sid: int, start: datetime | None = None, end: datetime | None =
             rows = await con.fetch(sql, sid, start, end)
         except Exception:
             rows = await con.fetch(sql.replace(f"FROM {src}", "FROM samples"), sid, start, end)
-    keys = ["rho", "rho_min", "rho_max", "stress", "rs", "temp", "rh"]
+    keys = ["rho", "rho_min", "rho_max", "stress", "rs", "us", "up", "temp", "rh"]
     res = {"bucket_s": b, "t": [r["t"].timestamp() * 1000 for r in rows]}
     for k in keys:
         res[k] = [r[k] for r in rows]
