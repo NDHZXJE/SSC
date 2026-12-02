@@ -504,4 +504,7 @@ export default {
  "Công bố khoa học": "Scientific publications",
  "Nền tảng từ các bài báo Scopus của nhóm": "Built on the team's Scopus-indexed papers",
  "Phương pháp đo, mô hình bù môi trường và hệ nhiều cục SSC trong hệ thống này dựa trên các nghiên cứu đã công bố dưới đây.": "The measurement method, environmental compensation model and multi-block SSC setup in this system are based on the published studies below.",
+ "Điện áp": "Voltage",
+ "Điện áp (V)": "Voltage (V)",
+ "Điện áp trung bình (V)": "Mean voltage (V)",
 }

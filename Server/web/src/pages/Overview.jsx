@@ -35,10 +35,10 @@ export default function Overview() {
             <div className="muted">{r.name || '—'} · {r.mix}{r.location ? ' · ' + r.location : ''}</div>
             {r.model_id
               ? <div className="big">{fmt(r.latest?.load_kn, 2)} <span className="muted">kN</span></div>
-              : <div className="big">{fmt(r.latest?.rho, 3)} <span className="muted">{tr('Ω·m')}</span></div>}
+              : <div className="big">{fmt(r.latest?.us, 4)} <span className="muted">V</span></div>}
             <div className="row muted">
               <span>σ {fmt(r.latest?.stress, 3)} MPa</span>
-              <span>ρ {fmt(r.latest?.rho, 3)} Ω·m</span>
+              <span>U {fmt(r.latest?.us, 4)} V</span>
               <span>{fmt(r.latest?.temp, 1)} °C</span>
             </div>
             <div style={{ marginTop: 8 }}>

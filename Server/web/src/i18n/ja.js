@@ -504,4 +504,7 @@ export default {
  "Công bố khoa học": "研究業績",
  "Nền tảng từ các bài báo Scopus của nhóm": "チームのScopus収録論文に基づく技術",
  "Phương pháp đo, mô hình bù môi trường và hệ nhiều cục SSC trong hệ thống này dựa trên các nghiên cứu đã công bố dưới đây.": "本システムの測定方法、環境補正モデル、複数SSCブロック構成は、以下の公表論文に基づいています。",
+ "Điện áp": "電圧",
+ "Điện áp (V)": "電圧 (V)",
+ "Điện áp trung bình (V)": "平均電圧 (V)",
 }

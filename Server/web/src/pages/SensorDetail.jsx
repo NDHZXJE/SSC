@@ -8,10 +8,10 @@ const RANGES = [['1 giờ', 3600], ['6 giờ', 21600], ['24 giờ', 86400], ['7 
 
 function useLive(id) {
   const [data, setData] = useState([[], [], []])
-  const buf = useRef({ t: [], rho: [], stress: [] })
+  const buf = useRef({ t: [], us: [], stress: [] })
   const last = useRef(0)
   useEffect(() => {
-    buf.current = { t: [], rho: [], stress: [] }
+    buf.current = { t: [], us: [], stress: [] }
     last.current = 0
     let stop = false
     const tick = async () => {
@@ -20,12 +20,12 @@ function useLive(id) {
         if (stop || !r.t.length) return
         last.current = r.t[r.t.length - 1]
         const b = buf.current
-        b.t.push(...r.t.map(x => x / 1000)); b.rho.push(...r.rho); b.stress.push(...r.stress)
+        b.t.push(...r.t.map(x => x / 1000)); b.us.push(...r.us); b.stress.push(...r.stress)
         const cut = b.t[b.t.length - 1] - LIVE_S
         let i = 0
         while (i < b.t.length && b.t[i] < cut) i++
-        if (i) { b.t.splice(0, i); b.rho.splice(0, i); b.stress.splice(0, i) }
-        setData([b.t.slice(), b.rho.slice(), b.stress.slice()])
+        if (i) { b.t.splice(0, i); b.us.splice(0, i); b.stress.splice(0, i) }
+        setData([b.t.slice(), b.us.slice(), b.stress.slice()])
       } catch {}
     }
     tick()
@@ -64,7 +64,7 @@ export default function SensorDetail({ id }) {
   }
 
   if (!s) return <div className="card">{err || tr('Đang tải…')}</div>
-  const lastRho = live[1].length ? live[1][live[1].length - 1] : null
+  const lastU = live[1].length ? live[1][live[1].length - 1] : null
   const lastStress = live[2].length ? live[2][live[2].length - 1] : null
   const calibrated = !!s.model
   return (
@@ -82,17 +82,17 @@ export default function SensorDetail({ id }) {
         <div className="row spread">
           <h2>{tr('Trực tiếp {n} giây gần nhất (100 mẫu/giây)', { n: LIVE_S })}</h2>
           <div className="row muted">
-            <span>{tr('ρ')} <strong>{fmt(lastRho, 4)}</strong> {tr('Ω·m')}</span>
+            <span>{tr('Điện áp')} <strong>{fmt(lastU, 4)}</strong> V</span>
             <span>{tr('σ')} <strong>{fmt(lastStress, 3)}</strong> MPa</span>
             <span>{tr('Tải')} <strong>{lastStress == null ? '–' : fmt(lastStress * s.load_area_mm2 / 1000, 2)}</strong> kN</span>
           </div>
         </div>
         <Chart
           series={calibrated
-            ? [{ label: tr('ρ (Ω·m)'), color: '#1f6feb' }, { label: tr('σ (MPa)'), color: '#d1495b', scale: 'y2' }]
-            : [{ label: tr('ρ (Ω·m)'), color: '#1f6feb' }]}
+            ? [{ label: tr('Điện áp (V)'), color: '#1f6feb' }, { label: tr('σ (MPa)'), color: '#d1495b', scale: 'y2' }]
+            : [{ label: tr('Điện áp (V)'), color: '#1f6feb' }]}
           data={calibrated ? live : [live[0], live[1]]}
-          yLabel="ρ (Ω·m)" y2Label="σ (MPa)"
+          yLabel={tr('Điện áp (V)')} y2Label="σ (MPa)"
         />
         {!calibrated && <div className="muted">{tr('Cục chưa có mô hình hiệu chuẩn được duyệt nên chưa tính được ứng suất.')}</div>}
       </div>
@@ -106,9 +106,9 @@ export default function SensorDetail({ id }) {
         </div>
         {hist && <>
           <Chart
-            series={[{ label: tr('ρ trung bình'), color: '#1f6feb' }, { label: tr('σ (MPa)'), color: '#d1495b', scale: 'y2' }, { label: tr('Nhiệt độ (°C)'), color: '#2a9d8f', scale: 'y2' }]}
-            data={[hist.t.map(x => x / 1000), hist.rho, hist.stress, hist.temp]}
-            yLabel="ρ (Ω·m)" y2Label="σ (MPa), °C"
+            series={[{ label: tr('Điện áp trung bình (V)'), color: '#1f6feb' }, { label: tr('σ (MPa)'), color: '#d1495b', scale: 'y2' }, { label: tr('Nhiệt độ (°C)'), color: '#2a9d8f', scale: 'y2' }]}
+            data={[hist.t.map(x => x / 1000), hist.us, hist.stress, hist.temp]}
+            yLabel={tr('Điện áp (V)')} y2Label="σ (MPa), °C"
           />
           <div className="muted">{tr('Mỗi điểm là trung bình {n} giây.', { n: hist.bucket_s })}</div>
         </>}
