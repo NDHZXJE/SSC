@@ -373,7 +373,7 @@ export default function Scope({ sensorId, height = 340, jump }) {
         <span><b>{tr('Nhiễu RMS')}</b> {fmtV(meas?.rms, 3)}</span>
         <span><b>{tr('Mẫu/s')}</b> {meas ? meas.fs.toFixed(1) : '–'}</span>
         {ch2 && <span><b style={{ color: C2 }}>Up</b> {fmtV(meas?.up, 3)}</span>}
-        <span className="muted">{tr('trễ')} {meas ? (meas.lag / 1000).toFixed(1) : '–'} s</span>
+        {mode === 'live' && <span className="muted">{tr('trễ')} {meas ? (meas.lag / 1000).toFixed(1) : '–'} s</span>}
       </div>
     </div>
   )
