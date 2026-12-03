@@ -73,14 +73,18 @@ export default function Scope({ sensorId, height = 340 }) {
         const r = await api(`/sensors/${sensorId}/scope?since=${c.last}`)
         if (stop) return
         c.offset = Date.now() - r.now
-        if (!r.t.length) return
         const b = buf.current
-        b.t.push(...r.t); b.us.push(...r.us); b.up.push(...r.up)
-        c.last = r.t[r.t.length - 1]
-        // độ trễ hiển thị = trễ lớn nhất của vài gói gần đây + 100 ms, để mép phải luôn có dữ liệu
+        if (r.t.length) {
+          b.t.push(...r.t); b.us.push(...r.us); b.up.push(...r.up)
+          c.last = r.t[r.t.length - 1]
+        }
+        if (!c.last) return
+        // độ trễ hiển thị = khoảng cách lớn nhất giữa giờ server và mẫu mới nhất trong ~2,4 s gần đây
+        // (đo cả lúc chưa có gói mới, nên bao trọn chu kỳ 1 gói/giây) + 100 ms: mép phải luôn có dữ liệu.
+        // Có thể âm nếu đồng hồ node chạy nhanh hơn server.
         c.lags.push(r.now - c.last)
         if (c.lags.length > 8) c.lags.shift()
-        c.lag = Math.min(Math.max(...c.lags) + 100, 5000)
+        c.lag = Math.min(Math.max(...c.lags) + 100, 10000)
         const cut = lowerBound(b.t, c.last - KEEP_MS)
         if (cut) { b.t.splice(0, cut); b.us.splice(0, cut); b.up.splice(0, cut) }
       } catch {}
