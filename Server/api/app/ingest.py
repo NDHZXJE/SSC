@@ -117,7 +117,7 @@ class Ingest:
 
     def _on_message(self, client, userdata, msg):
         try:
-            self.loop.call_soon_threadsafe(self.queue.put_nowait, (msg.topic, msg.payload))
+            self.loop.call_soon_threadsafe(self.queue.put_nowait, (msg.topic, msg.payload, bool(msg.retain)))
         except Exception:
             self.stats["errors"] += 1
 
@@ -166,12 +166,16 @@ class Ingest:
 
     async def _worker(self):
         while True:
-            topic, payload = await self.queue.get()
+            topic, payload, retained = await self.queue.get()
             try:
                 parts = topic.split("/")
                 device_id, kind = parts[1], parts[2]
                 data = json.loads(payload) if payload else {}
                 if kind == "status":
+                    # Tin status giữ lại (retained) trên broker có thể đã cũ hàng giờ: sau khi server
+                    # hoặc broker khởi động lại, nó không chứng minh mạch đang online. Chỉ tin gói mới.
+                    if retained and data.get("online") is not False:
+                        continue
                     self._mark_seen(device_id, data)
                     if data.get("online") is not False and data.get("fw"):
                         from . import ota
