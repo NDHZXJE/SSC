@@ -148,3 +148,8 @@ label.inline { flex-direction: row; align-items: center; gap: 8px; color: var(--
 .scope-meas { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; font-size: 13px; }
 .scope-meas b { font-weight: 600; margin-right: 4px; color: var(--muted); }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.scope-ctl .seg { display: inline-flex; }
+.scope-ctl .seg button { border-radius: 0; }
+.scope-ctl .seg button:first-child { border-radius: 6px 0 0 6px; }
+.scope-ctl .seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.chart.pickable .u-over { cursor: pointer; }

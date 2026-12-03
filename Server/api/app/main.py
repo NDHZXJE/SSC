@@ -331,6 +331,23 @@ async def scope(sid: int, since: float = 0, _=Depends(current_user)):
     return {"now": now, "t": t, "us": us, "up": up}
 
 
+@app.get("/api/sensors/{sid}/raw")
+async def raw(sid: int, end: datetime | None = None, seconds: float = 10, _=Depends(current_user)):
+    """Xem lại dao động ký: Us, Up gốc 100 mẫu/giây đã lưu trong bảng samples, khoảng (end − seconds, end].
+    Không có `end` thì lấy đến mẫu cuối cùng đã lưu. Luôn trả kèm `last` = thời điểm mẫu cuối cùng."""
+    seconds = min(max(seconds, 0.1), 900)
+    async with db.pool.acquire() as con:
+        last = await con.fetchval("SELECT time FROM samples WHERE sensor_id = $1 ORDER BY time DESC LIMIT 1", sid)
+        first = await con.fetchval("SELECT time FROM samples WHERE sensor_id = $1 ORDER BY time LIMIT 1", sid)
+        end = end or last
+        rows = [] if end is None else await con.fetch(
+            "SELECT time, us, up FROM samples WHERE sensor_id = $1 AND time > $2 AND time <= $3 ORDER BY time",
+            sid, end - timedelta(seconds=seconds), end)
+    ms = lambda x: x.timestamp() * 1000 if x else None
+    return {"end": ms(end), "first": ms(first), "last": ms(last),
+            "t": [ms(r["time"]) for r in rows], "us": [r["us"] for r in rows], "up": [r["up"] for r in rows]}
+
+
 async def _env_rows(con, sid: int, start: datetime, end: datetime, bucket_s: int = 60):
     b = max(int(bucket_s), int(config.ENV_PERIOD_S), 1)
     return await con.fetch(

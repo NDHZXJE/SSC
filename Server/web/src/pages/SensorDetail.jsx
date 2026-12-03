@@ -80,6 +80,7 @@ export default function SensorDetail({ id }) {
   const [range, setRange] = useState(3600)
   const [hist, setHist] = useState(null)
   const [err, setErr] = useState('')
+  const [jump, setJump] = useState(null)   // bấm biểu đồ lịch sử -> dao động ký xem lại tại thời điểm đó
   const live = useLive(id, !!s?.model)
 
   const load = () => {
@@ -124,7 +125,7 @@ export default function SensorDetail({ id }) {
             <span>{tr('Tải')} <strong>{lastStress == null ? '–' : fmt(lastStress * s.load_area_mm2 / 1000, 2)}</strong> kN</span>
           </div>}
         </div>
-        <Scope sensorId={id} />
+        <Scope sensorId={id} jump={jump} />
         {calibrated
           ? <Chart series={[{ label: tr('σ (MPa)'), color: '#d1495b' }]} data={[live[0], live[2]]} height={160} yLabel="σ (MPa)" />
           : <div className="muted" style={{ marginTop: 8 }}>{tr('Cục chưa có mô hình hiệu chuẩn được duyệt nên chưa tính được ứng suất.')}</div>}
@@ -144,8 +145,9 @@ export default function SensorDetail({ id }) {
               : [{ label: tr('Us trung bình (V)'), color: '#1f6feb' }]}
             data={calibrated ? [hist.t.map(x => x / 1000), hist.us, hist.stress] : [hist.t.map(x => x / 1000), hist.us]}
             yLabel="Us (V)" y2Label="σ (MPa)"
+            onPick={t => { setJump({ t: t * 1000, n: Date.now() }); window.scrollTo({ top: 0, behavior: 'smooth' }) }}
           />
-          <div className="muted">{tr('Mỗi điểm là trung bình {n} giây.', { n: hist.bucket_s })}</div>
+          <div className="muted">{tr('Mỗi điểm là trung bình {n} giây. Bấm vào một điểm để xem lại dạng sóng gốc 100 mẫu/giây ở thời điểm đó trên dao động ký.', { n: hist.bucket_s })}</div>
         </>}
         <div className="row" style={{ marginTop: 12 }}>
           <span className="muted">{tr('Xuất dữ liệu khoảng này cho AI / phân tích:')}</span>

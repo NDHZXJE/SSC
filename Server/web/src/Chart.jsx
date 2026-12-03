@@ -11,7 +11,9 @@ const ticks = (u, splits, ai, space, incr) => {
   return splits.map(v => (v == null ? '' : v.toFixed(d)))
 }
 
-export default function Chart({ series, data, height = 260, yLabel, y2Label }) {
+export default function Chart({ series, data, height = 260, yLabel, y2Label, onPick }) {
+  const pick = useRef(onPick)
+  pick.current = onPick
   const el = useRef(null)
   const plot = useRef(null)
 
@@ -31,6 +33,14 @@ export default function Chart({ series, data, height = 260, yLabel, y2Label }) {
       legend: { live: true },
     }
     plot.current = new uPlot(opts, data, el.current)
+    // bấm vào biểu đồ: trả thời điểm (giây) dưới con trỏ
+    const over = plot.current.over
+    const click = () => {
+      const u = plot.current
+      if (!pick.current || !u || u.cursor.left == null || u.cursor.left < 0) return
+      pick.current(u.posToVal(u.cursor.left, 'x'))
+    }
+    over.addEventListener('click', click)
     const ro = new ResizeObserver(() => plot.current?.setSize({ width: el.current.clientWidth, height }))
     ro.observe(el.current)
     return () => { ro.disconnect(); plot.current?.destroy(); plot.current = null }
@@ -39,5 +49,5 @@ export default function Chart({ series, data, height = 260, yLabel, y2Label }) {
 
   useEffect(() => { plot.current?.setData(data) }, [data])
 
-  return <div ref={el} className="chart" />
+  return <div ref={el} className={'chart' + (onPick ? ' pickable' : '')} />
 }

@@ -3,10 +3,12 @@ import { api } from './api'
 import { t as tr } from './i18n'
 
 // Dao động ký trực tuyến cho điện áp Us của một cục SSC.
-// Node gửi gói 100 mẫu mỗi giây; trang hỏi /scope mỗi 300 ms rồi vẽ trễ đúng bằng độ trễ của gói,
+// Trực tiếp: node gửi gói 100 mẫu mỗi giây; trang hỏi /scope mỗi 300 ms rồi vẽ trễ đúng bằng độ trễ của gói,
 // nên vệt sóng trôi đều như trên máy hiện sóng thay vì nhảy từng giây.
+// Xem lại: cùng màn hình đó nhưng đọc mẫu gốc đã lưu trong bảng samples (/raw), kéo hoặc bấm ◀ ▶ để dời.
 
 const TDIV = [0.05, 0.1, 0.2, 0.5, 1, 2, 5]                       // giây / ô
+const TDIV_REVIEW = [...TDIV, 10, 30, 60]                         // xem lại: tới 10 phút một màn
 const VDIV = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5]
 const NX = 10, NY = 8                                             // số ô ngang, dọc
 const KEEP_MS = 120_000                                           // giữ tối đa 120 s (bằng LIVE_BUFFER_S của server)
@@ -21,6 +23,8 @@ export function fmtV(v, digits = 3) {
 }
 const fmtDiv = v => (v < 1e-3 ? `${+(v * 1e6).toFixed(3)} µV` : v < 1 ? `${+(v * 1e3).toFixed(3)} mV` : `${v} V`)
 const fmtT = s => (s < 1 ? `${+(s * 1e3).toFixed(1)} ms` : `${s} s`)
+// ms -> giá trị cho <input type="datetime-local"> theo giờ máy
+const toInput = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 19)
 
 // bước 1-2-5 nhỏ nhất mà khoảng `span` vừa trong `divs` ô
 function niceDiv(span, divs) {
@@ -48,9 +52,11 @@ function lowerBound(a, x) {
   return lo
 }
 
-export default function Scope({ sensorId, height = 340 }) {
+export default function Scope({ sensorId, height = 340, jump }) {
   const cv = useRef(null)
   const buf = useRef({ t: [], us: [], up: [] })
+  const rbuf = useRef({ t: [], us: [], up: [] })                   // dữ liệu đang xem lại
+  const drag = useRef(null)
   const clock = useRef({ offset: 0, lags: [], lag: 1200, last: 0 })   // offset: giờ trình duyệt − giờ server
   const view = useRef({ c1: null, d1: null, c2: null, d2: null, frozen: null, hover: null })
   const [run, setRun] = useState(true)
@@ -59,8 +65,46 @@ export default function Scope({ sensorId, height = 340 }) {
   const [ac, setAc] = useState(false)
   const [ch2, setCh2] = useState(false)
   const [meas, setMeas] = useState(null)
+  const [mode, setMode] = useState('live')                          // live | review
+  const [rStart, setRStart] = useState(null)                        // mép trái khi xem lại (ms)
+  const [rInfo, setRInfo] = useState({ first: null, last: null, loading: false })
+  const [noLive, setNoLive] = useState(false)
   const opts = useRef({})
-  opts.current = { run, tdiv, vdiv, ac, ch2 }
+  const span = tdiv * NX * 1000
+  opts.current = { run, tdiv, vdiv, ac, ch2, mode, rStart, loading: rInfo.loading }
+
+  const review = (start, td = tdiv) => {
+    if (!TDIV_REVIEW.includes(td)) td = 1
+    setTdiv(td); setMode('review'); setRStart(start); view.current.c1 = null; view.current.d1 = null
+  }
+  const goLive = () => {
+    if (!TDIV.includes(tdiv)) setTdiv(5)
+    setMode('live'); view.current.c1 = null; view.current.d1 = null
+  }
+  const latest = async () => {
+    const r = await api(`/sensors/${sensorId}/raw?seconds=0.1`).catch(() => null)
+    if (r?.last) review(r.last - span)
+  }
+
+  // nhảy tới thời điểm được chọn từ biểu đồ lịch sử
+  useEffect(() => { if (jump?.t) review(jump.t - span / 2) }, [jump?.n])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // tải mẫu đã lưu cho khung đang xem lại
+  useEffect(() => {
+    if (mode !== 'review' || rStart === null) return
+    let stop = false
+    setRInfo(x => ({ ...x, loading: true }))
+    const h = setTimeout(async () => {
+      try {
+        const end = new Date(rStart + span).toISOString()
+        const r = await api(`/sensors/${sensorId}/raw?end=${encodeURIComponent(end)}&seconds=${span / 1000}`)
+        if (stop) return
+        rbuf.current = { t: r.t, us: r.us, up: r.up }
+        setRInfo({ first: r.first, last: r.last, loading: false })
+      } catch { if (!stop) setRInfo(x => ({ ...x, loading: false })) }
+    }, 120)
+    return () => { stop = true; clearTimeout(h) }
+  }, [mode, rStart, span, sensorId])
 
   // ---- lấy dữ liệu
   useEffect(() => {
@@ -78,6 +122,7 @@ export default function Scope({ sensorId, height = 340 }) {
           b.t.push(...r.t); b.us.push(...r.us); b.up.push(...r.up)
           c.last = r.t[r.t.length - 1]
         }
+        setNoLive(!c.last || r.now - c.last > 5000)
         if (!c.last) return
         // độ trễ hiển thị = khoảng cách lớn nhất giữa giờ server và mẫu mới nhất trong ~2,4 s gần đây
         // (đo cả lúc chưa có gói mới, nên bao trọn chu kỳ 1 gói/giây) + 100 ms: mép phải luôn có dữ liệu.
@@ -101,7 +146,9 @@ export default function Scope({ sensorId, height = 340 }) {
       raf = requestAnimationFrame(draw)
       const el = cv.current
       if (!el) return
-      const o = opts.current, v = view.current, c = clock.current, b = buf.current
+      const o = opts.current, v = view.current, c = clock.current
+      const rv = o.mode === 'review'
+      const b = rv ? rbuf.current : buf.current
       const dpr = window.devicePixelRatio || 1
       const W = el.clientWidth, H = height
       if (el.width !== Math.round(W * dpr) || el.height !== Math.round(H * dpr)) {
@@ -112,7 +159,8 @@ export default function Scope({ sensorId, height = 340 }) {
 
       const span = o.tdiv * NX * 1000
       let tEnd = Date.now() - c.offset - c.lag
-      if (!o.run) tEnd = v.frozen ?? (v.frozen = tEnd)
+      if (rv) tEnd = (o.rStart ?? 0) + span
+      else if (!o.run) tEnd = v.frozen ?? (v.frozen = tEnd)
       else v.frozen = null
       const t0 = tEnd - span
       const i0 = lowerBound(b.t, t0), i1 = lowerBound(b.t, tEnd)
@@ -214,13 +262,20 @@ export default function Scope({ sensorId, height = 340 }) {
       g.textBaseline = 'bottom'
       g.fillText(`${fmtT(o.tdiv)}/div`, 8, H - 6)
       g.textAlign = 'right'
-      g.fillStyle = o.run ? '#3fb950' : '#f85149'
-      g.fillText(o.run ? 'RUN' : 'STOP', W - 8, H - 6)
+      if (rv) {
+        g.fillStyle = '#d2a8ff'
+        g.fillText(`${tr('XEM LẠI')}  ${new Date(t0).toLocaleString()} → ${new Date(tEnd).toLocaleTimeString()}`, W - 8, H - 6)
+      } else {
+        g.fillStyle = o.run ? '#3fb950' : '#f85149'
+        g.fillText(o.run ? 'RUN' : 'STOP', W - 8, H - 6)
+      }
       g.textAlign = 'left'
       if (!s1) {
         g.fillStyle = 'rgba(220,230,240,.6)'; g.textAlign = 'center'; g.textBaseline = 'middle'
         g.font = '14px system-ui, sans-serif'
-        g.fillText(b.t.length ? tr('Không có mẫu trong khung này') : tr('Chưa có tín hiệu: node đang offline hoặc chưa gửi dữ liệu'), W / 2, H / 2)
+        g.fillText(rv ? (o.loading ? tr('Đang tải dữ liệu đã lưu…') : tr('Không có dữ liệu đã lưu trong khoảng này'))
+          : b.t.length ? tr('Không có mẫu trong khung này')
+          : tr('Chưa có tín hiệu trực tiếp: node đang offline. Bấm "Xem lại" để xem dữ liệu đã lưu.'), W / 2, H / 2)
         g.textAlign = 'left'
       }
 
@@ -231,7 +286,7 @@ export default function Scope({ sensorId, height = 340 }) {
         if (b.t[k] !== undefined) {
           g.strokeStyle = 'rgba(255,255,255,.5)'; g.setLineDash([4, 4])
           g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke(); g.setLineDash([])
-          const txt = `${new Date(b.t[k]).toLocaleTimeString()}.${String(Math.round(b.t[k]) % 1000).padStart(3, '0')}  Us ${fmtV(b.us[k], 4)}` +
+          const txt = `${rv ? new Date(b.t[k]).toLocaleDateString() + ' ' : ''}${new Date(b.t[k]).toLocaleTimeString()}.${String(Math.round(b.t[k]) % 1000).padStart(3, '0')}  Us ${fmtV(b.us[k], 4)}` +
             (o.ch2 ? `  Up ${fmtV(b.up[k], 3)}` : '')
           g.font = '12px ui-monospace, SFMono-Regular, Consolas, monospace'
           const w = g.measureText(txt).width + 12
@@ -250,16 +305,34 @@ export default function Scope({ sensorId, height = 340 }) {
     return () => cancelAnimationFrame(raf)
   }, [height])
 
-  const onMove = e => { const r = cv.current.getBoundingClientRect(); view.current.hover = e.clientX - r.left }
-  const onLeave = () => { view.current.hover = null }
+  const onMove = e => {
+    const r = cv.current.getBoundingClientRect()
+    view.current.hover = e.clientX - r.left
+    if (drag.current && mode === 'review') drag.current.dx = e.clientX - drag.current.x
+  }
+  const onLeave = () => { view.current.hover = null; drag.current = null }
+  const onDown = e => { if (mode === 'review') drag.current = { x: e.clientX, dx: 0, start: rStart } }
+  const onUp = () => {                                             // kéo sang phải = lùi về quá khứ
+    const d = drag.current; drag.current = null
+    if (!d || Math.abs(d.dx) < 4) return
+    review(d.start - d.dx / cv.current.clientWidth * span)
+  }
+  const step = f => review(rStart + f * span)
 
   return (
     <div className="scope">
       <div className="row scope-ctl">
-        <button className={run ? 'secondary' : ''} onClick={() => setRun(!run)}>{run ? tr('Dừng') : tr('Chạy')}</button>
+        <div className="seg">
+          <button className={mode === 'live' ? '' : 'secondary'} onClick={goLive}>{tr('Trực tiếp')}</button>
+          <button className={mode === 'review' ? '' : 'secondary'} onClick={() => (mode === 'review' ? null : latest())}>{tr('Xem lại')}</button>
+        </div>
+        {mode === 'live' && <button className={run ? 'secondary' : ''} onClick={() => setRun(!run)}>{run ? tr('Dừng') : tr('Chạy')}</button>}
         <label>{tr('Thời gian')}
-          <select value={tdiv} onChange={e => setTdiv(Number(e.target.value))}>
-            {TDIV.map(x => <option key={x} value={x}>{fmtT(x)}/div</option>)}
+          <select value={tdiv} onChange={e => {
+            const td = Number(e.target.value)
+            if (mode === 'review' && rStart !== null) review(rStart + span / 2 - td * NX * 500, td); else setTdiv(td)
+          }}>
+            {(mode === 'review' ? TDIV_REVIEW : TDIV).map(x => <option key={x} value={x}>{fmtT(x)}/div</option>)}
           </select>
         </label>
         <label>{tr('Biên độ')}
@@ -271,8 +344,27 @@ export default function Scope({ sensorId, height = 340 }) {
         <label className="chk"><input type="checkbox" checked={ac} onChange={e => setAc(e.target.checked)} /> {tr('Ghép AC (bỏ thành phần DC)')}</label>
         <label className="chk"><input type="checkbox" checked={ch2} onChange={e => setCh2(e.target.checked)} /> {tr('CH2: điện áp nguồn Up')}</label>
       </div>
-      <canvas ref={cv} style={{ width: '100%', height, display: 'block', borderRadius: 6, cursor: 'crosshair' }}
-        onMouseMove={onMove} onMouseLeave={onLeave} />
+      {mode === 'review' && rStart !== null && <div className="row scope-ctl">
+        <label>{tr('Từ lúc')}
+          <input type="datetime-local" step="1" value={toInput(rStart)}
+            onChange={e => { const ms = new Date(e.target.value).getTime(); if (Number.isFinite(ms)) review(ms) }} />
+        </label>
+        <button className="secondary" title={tr('Lùi một màn')} onClick={() => step(-1)}>⏪</button>
+        <button className="secondary" title={tr('Lùi nửa màn')} onClick={() => step(-0.5)}>◀</button>
+        <button className="secondary" title={tr('Tới nửa màn')} onClick={() => step(0.5)}>▶</button>
+        <button className="secondary" title={tr('Tới một màn')} onClick={() => step(1)}>⏩</button>
+        <button className="secondary" onClick={latest}>{tr('Mẫu mới nhất')}</button>
+        <span className="muted small">
+          {rInfo.first && rInfo.last ? tr('Đã lưu từ {a} đến {b}. Kéo sóng sang trái/phải để dời.', {
+            a: new Date(rInfo.first).toLocaleString(), b: new Date(rInfo.last).toLocaleString() }) : ''}
+        </span>
+      </div>}
+      {mode === 'live' && noLive && <div className="row scope-ctl">
+        <span className="muted small">{tr('Không có tín hiệu trực tiếp.')}</span>
+        <button className="secondary" onClick={latest}>{tr('Xem lại dữ liệu đã lưu gần nhất')}</button>
+      </div>}
+      <canvas ref={cv} style={{ width: '100%', height, display: 'block', borderRadius: 6, cursor: mode === 'review' ? 'grab' : 'crosshair' }}
+        onMouseMove={onMove} onMouseLeave={onLeave} onMouseDown={onDown} onMouseUp={onUp} />
       <div className="scope-meas mono">
         <span><b style={{ color: C1 }}>{tr('Trung bình')}</b> {fmtV(meas?.mean, 4)}</span>
         <span><b>Min</b> {fmtV(meas?.min, 4)}</span>
