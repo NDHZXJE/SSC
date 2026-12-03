@@ -5,6 +5,11 @@ import 'uplot/dist/uPlot.min.css'
 // Fast time-series chart (uPlot handles 100 samples/s without trouble).
 // series: [{label, color, scale?}], data: [timesSec[], ...values[]]
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim() || '#888'
+// nhãn trục đủ số lẻ theo bước vạch (Us đổi cỡ mV nên 3 số lẻ mặc định cho nhãn trùng nhau)
+const ticks = (u, splits, ai, space, incr) => {
+  const d = Math.min(8, Math.max(0, -Math.floor(Math.log10(Math.abs(incr) || 1))))
+  return splits.map(v => (v == null ? '' : v.toFixed(d)))
+}
 
 export default function Chart({ series, data, height = 260, yLabel, y2Label }) {
   const el = useRef(null)
@@ -19,8 +24,8 @@ export default function Chart({ series, data, height = 260, yLabel, y2Label }) {
       scales: { x: { time: true } },
       axes: [
         { stroke: css('--muted'), grid: { stroke: css('--grid') } },
-        { label: yLabel, stroke: css('--muted'), grid: { stroke: css('--grid') } },
-        ...(hasY2 ? [{ scale: 'y2', side: 1, label: y2Label, stroke: css('--muted'), grid: { show: false } }] : []),
+        { label: yLabel, stroke: css('--muted'), grid: { stroke: css('--grid') }, values: ticks, size: 70 },
+        ...(hasY2 ? [{ scale: 'y2', side: 1, label: y2Label, stroke: css('--muted'), grid: { show: false }, values: ticks }] : []),
       ],
       series: [{}, ...series.map(s => ({ label: s.label, stroke: s.color, width: 1.5, scale: s.scale || 'y', spanGaps: false }))],
       legend: { live: true },

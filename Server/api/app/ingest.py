@@ -1,5 +1,9 @@
 """MQTT ingest: node packets -> computed Rs, rho, stress -> live buffer + samples table.
 
+Lưu trữ theo từng cục (sensor_id):
+  samples      100 mẫu/giây: us, up, rs, rho, stress (tín hiệu điện, Us xem như dao động ký)
+  env_samples  1 dòng mỗi ENV_PERIOD_S giây (mặc định 60): trung bình temp, rh
+
 Topics (device id = e.g. ssc-a1b2c3):
   ssc/<id>/data    node -> server, 1 packet per second:
                    {"seq": 12, "t0": 1764150000000, "dt_ms": 10,
@@ -54,6 +58,8 @@ class Ingest:
         self.live: dict[int, deque] = {}
         self.last_rho: dict[int, tuple[float, float]] = {}   # sensor_id -> (giờ máy, rho trung bình gói gần nhất)
         self.flags: dict[int, str] = {}                        # cờ của mô hình lai theo cục
+        self.env_acc: dict[int, list] = {}                     # sensor_id -> [t_bắt_đầu, Σtemp, n_temp, Σrh, n_rh, n, device]
+        self.env_last: dict[int, dict] = {}                    # dòng env gần nhất của mỗi cục
         self.connected = False
         self.stats = {"packets": 0, "samples": 0, "errors": 0}
         self.tasks: list[asyncio.Task] = []
@@ -79,7 +85,7 @@ class Ingest:
         if self.client:
             self.client.loop_stop()
             self.client.disconnect()
-        await self._flush()
+        await self._flush(final=True)
 
     def invalidate(self):
         self.ctx_time = 0
@@ -232,13 +238,43 @@ class Ingest:
             stress = ctx.model.stress(rho, temp) if ctx.model else np.full(n, np.nan)
         times_ms = t0 + dt * np.arange(n)
         buf = self.live.setdefault(ctx.sensor_id, deque(maxlen=config.LIVE_BUFFER_S * 100))
+        temp_f, rh_f = _f(temp), _f(rh)
         for i in range(n):
             ts = datetime.fromtimestamp(times_ms[i] / 1000, tz=timezone.utc)
-            rec = (ts, ctx.sensor_id, _f(us[i]), _f(up[i]), _f(rs[i]), _f(rho[i]), _f(stress[i]), _f(temp), _f(rh),
+            # bảng samples chỉ giữ tín hiệu điện; nhiệt độ/độ ẩm đi bảng env_samples (xem _env_add)
+            rec = (ts, ctx.sensor_id, _f(us[i]), _f(up[i]), _f(rs[i]), _f(rho[i]), _f(stress[i]), None, None,
                    _f(lo[i]), _f(hi[i]))
             self.pending.append(rec)
-            buf.append((times_ms[i], *rec[2:]))
+            buf.append((times_ms[i], *rec[2:7], temp_f, rh_f, *rec[9:]))
         self.stats["samples"] += n
+        self._env_add(ctx.sensor_id, device_id, temp_f, rh_f)
+
+    def _env_add(self, sensor_id: int, device_id: str, temp, rh):
+        a = self.env_acc.get(sensor_id)
+        if a is None:
+            a = self.env_acc[sensor_id] = [time.time(), 0.0, 0, 0.0, 0, 0, device_id]
+        if temp is not None:
+            a[1] += temp; a[2] += 1
+        if rh is not None:
+            a[3] += rh; a[4] += 1
+        a[5] += 1
+        a[6] = device_id
+
+    def _env_due(self, force: bool = False) -> list[tuple]:
+        """Lấy các khoảng env đã đủ ENV_PERIOD_S giây thành dòng để ghi DB."""
+        now = time.time()
+        rows = []
+        for sid, a in list(self.env_acc.items()):
+            if not force and now - a[0] < config.ENV_PERIOD_S:
+                continue
+            del self.env_acc[sid]
+            if not (a[2] or a[4]):
+                continue
+            row = {"time": datetime.fromtimestamp(now, tz=timezone.utc), "temp": a[1] / a[2] if a[2] else None,
+                   "rh": a[3] / a[4] if a[4] else None, "n": a[5]}
+            self.env_last[sid] = row
+            rows.append((row["time"], sid, a[6], row["temp"], row["rh"], a[5]))
+        return rows
 
     async def _flusher(self):
         while True:
@@ -249,11 +285,16 @@ class Ingest:
                 self.stats["errors"] += 1
                 log.error("Ghi DB lỗi: %s", e)
 
-    async def _flush(self):
+    async def _flush(self, final: bool = False):
         if self.pending:
             batch, self.pending = self.pending, []
             async with db.pool.acquire() as con:
                 await con.copy_records_to_table("samples", records=batch, columns=COLUMNS)
+        env = self._env_due(force=final)
+        if env:
+            async with db.pool.acquire() as con:
+                await con.copy_records_to_table("env_samples", records=env,
+                                                columns=["time", "sensor_id", "device_id", "temp", "rh", "n"])
         if self.seen:
             rows = [(k, v.get("t"), v.get("fw"), v.get("ip"), v.get("rssi"), v.get("pair"), v.get("ota_ok"))
                     for k, v in self.seen.items() if v.get("t")]
@@ -285,6 +326,14 @@ class Ingest:
             step = len(out) // max_points + 1
             out = out[::step]
         return out
+
+    def scope_since(self, sensor_id: int, since_ms: float) -> tuple[list, list, list]:
+        """Us, Up đủ 100 mẫu/giây (không bỏ mẫu) cho màn hình dao động ký."""
+        buf = self.live.get(sensor_id)
+        if not buf:
+            return [], [], []
+        pts = [r for r in buf if r[0] > since_ms]
+        return [r[0] for r in pts], [r[1] for r in pts], [r[2] for r in pts]
 
     def window(self, sensor_id: int, seconds: float) -> list:
         buf = self.live.get(sensor_id)
