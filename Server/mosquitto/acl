@@ -1,0 +1,6 @@
+# Server đọc/ghi mọi chủ đề.
+user ssc-server
+topic readwrite #
+
+# Mỗi mạch chỉ được đọc/ghi chủ đề của chính nó: ssc/<client id>/... (client id = mã mạch, vd ssc-c2de50).
+pattern readwrite ssc/%c/#

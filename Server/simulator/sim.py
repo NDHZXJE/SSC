@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import threading
 import time
@@ -113,6 +114,8 @@ def run_device(idx: int, host: str, port: int, period_s: float, max_kn: float, l
         send_status()
 
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=dev)
+    if os.getenv("MQTT_USER"):   # broker bật mật khẩu: dùng tài khoản chung của node
+        c.username_pw_set(os.getenv("MQTT_USER"), os.getenv("MQTT_PASS", ""))
     c.on_connect = on_connect
     c.on_message = on_message
     c.will_set(f"ssc/{dev}/status", json.dumps({"online": False}), qos=1, retain=True)
