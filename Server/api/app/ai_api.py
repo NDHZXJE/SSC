@@ -608,11 +608,16 @@ async def check_drift(sid: int, days: int = 14) -> dict:
         ref_env = {}
         if s["reference_sensor_id"]:
             try:
-                rr = await con.fetch(f"SELECT date_trunc('day', time) AS d, avg(rho) AS rho, avg(temp) AS temp FROM {src} "
+                rr = await con.fetch(f"SELECT date_trunc('day', time) AS d, avg(rho) AS rho FROM {src} "
                                      "WHERE sensor_id = $1 AND time >= $2 GROUP BY 1 ORDER BY 1", s["reference_sensor_id"], since)
+                # nhiệt độ nằm ở bảng env_samples (dữ liệu cũ đã được chuyển sang khi khởi động)
+                tt = await con.fetch("SELECT date_trunc('day', time) AS d, avg(temp) AS temp FROM env_samples "
+                                     "WHERE sensor_id = $1 AND time >= $2 GROUP BY 1", s["reference_sensor_id"], since)
+                temp_day = {r["d"]: r["temp"] for r in tt}
                 for r in rr:
-                    if r["rho"] and r["temp"] is not None:
-                        ref_env[r["d"]] = float(np.log(r["rho"]) - p.a * (r["temp"] - 20))
+                    t_d = temp_day.get(r["d"])
+                    if r["rho"] and t_d is not None:
+                        ref_env[r["d"]] = float(np.log(r["rho"]) - p.a * (t_d - 20))
             except Exception:
                 pass
         daily = [{"day": r["d"], "stress_min": r["smin"], "stress_med": r["smed"], "noise": r["noise"],

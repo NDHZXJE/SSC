@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import csv
 import io
 import json
@@ -19,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db
 from .auth import admin_user, current_user, ensure_admin, hash_password, make_token, verify_password
-from . import ai_api, ota
+from . import ai_api, library, ota
 from .ingest import ingest
 from .model import fit_linear, k_from_rho0, rho0_to_ref
 
@@ -321,6 +322,61 @@ async def live(sid: int, since: float = 0, _=Depends(current_user)):
     return out
 
 
+@app.get("/api/sensors/{sid}/scope")
+async def scope(sid: int, since: float = 0, _=Depends(current_user)):
+    """Dao động ký: Us, Up đủ 100 mẫu/giây kể từ `since` (ms), tối đa LIVE_BUFFER_S giây gần nhất."""
+    now = time.time() * 1000
+    since = max(since, now - config.LIVE_BUFFER_S * 1000)
+    t, us, up = ingest.scope_since(sid, since)
+    return {"now": now, "t": t, "us": us, "up": up}
+
+
+@app.get("/api/sensors/{sid}/raw")
+async def raw(sid: int, end: datetime | None = None, seconds: float = 10, _=Depends(current_user)):
+    """Xem lại dao động ký: Us, Up gốc 100 mẫu/giây đã lưu trong bảng samples, khoảng (end − seconds, end].
+    Không có `end` thì lấy đến mẫu cuối cùng đã lưu. Luôn trả kèm `last` = thời điểm mẫu cuối cùng."""
+    seconds = min(max(seconds, 0.1), 900)
+    async with db.pool.acquire() as con:
+        last = await con.fetchval("SELECT time FROM samples WHERE sensor_id = $1 ORDER BY time DESC LIMIT 1", sid)
+        first = await con.fetchval("SELECT time FROM samples WHERE sensor_id = $1 ORDER BY time LIMIT 1", sid)
+        end = end or last
+        rows = [] if end is None else await con.fetch(
+            "SELECT time, us, up FROM samples WHERE sensor_id = $1 AND time > $2 AND time <= $3 ORDER BY time",
+            sid, end - timedelta(seconds=seconds), end)
+    ms = lambda x: x.timestamp() * 1000 if x else None
+    return {"end": ms(end), "first": ms(first), "last": ms(last),
+            "t": [ms(r["time"]) for r in rows], "us": [r["us"] for r in rows], "up": [r["up"] for r in rows]}
+
+
+async def _env_rows(con, sid: int, start: datetime, end: datetime, bucket_s: int = 60):
+    b = max(int(bucket_s), int(config.ENV_PERIOD_S), 1)
+    return await con.fetch(
+        f"""SELECT {db.bucket_expr(b)} AS t, avg(temp) AS temp, avg(rh) AS rh,
+                   min(temp) AS temp_min, max(temp) AS temp_max
+            FROM env_samples WHERE sensor_id = $1 AND time >= $2 AND time < $3
+            GROUP BY 1 ORDER BY 1""", sid, start, end)
+
+
+@app.get("/api/sensors/{sid}/env")
+async def env(sid: int, start: datetime | None = None, end: datetime | None = None,
+              _=Depends(current_user)):
+    """Nhiệt độ, độ ẩm của cục (bảng env_samples), kèm giá trị gần nhất."""
+    end = end or datetime.now(timezone.utc)
+    start = start or end - timedelta(hours=24)
+    b = _pick_bucket((end - start).total_seconds())
+    async with db.pool.acquire() as con:
+        rows = await _env_rows(con, sid, start, end, b)
+        last = await con.fetchrow("SELECT time, temp, rh FROM env_samples WHERE sensor_id = $1 ORDER BY time DESC LIMIT 1", sid)
+    win = ingest.window(sid, 5.0)   # giá trị tức thời từ gói gần nhất, nếu node đang gửi
+    now_t = next((r[6] for r in reversed(win) if r[6] is not None), None)
+    now_rh = next((r[7] for r in reversed(win) if r[7] is not None), None)
+    return {"period_s": config.ENV_PERIOD_S, "bucket_s": max(b, int(config.ENV_PERIOD_S)),
+            "t": [r["t"].timestamp() * 1000 for r in rows],
+            "temp": [r["temp"] for r in rows], "rh": [r["rh"] for r in rows],
+            "now": {"temp": now_t, "rh": now_rh} if win else None,
+            "last": {"time": last["time"].isoformat(), "temp": last["temp"], "rh": last["rh"]} if last else None}
+
+
 def _pick_bucket(span_s: float) -> int:
     for b in (1, 2, 5, 10, 30, 60, 300, 900, 3600):
         if span_s / b <= 2000:
@@ -342,7 +398,7 @@ async def series(sid: int, start: datetime | None = None, end: datetime | None =
     else:
         src = "samples"
     sql = f"""SELECT {db.bucket_expr(b)} AS t, avg(rho) AS rho, min(rho) AS rho_min, max(rho) AS rho_max,
-                     avg(stress) AS stress, avg(rs) AS rs, avg(us) AS us, avg(up) AS up, avg(temp) AS temp, avg(rh) AS rh
+                     avg(stress) AS stress, avg(rs) AS rs, avg(us) AS us, avg(up) AS up
               FROM {src} WHERE sensor_id = $1 AND time >= $2 AND time < $3
               GROUP BY 1 ORDER BY 1"""
     async with db.pool.acquire() as con:
@@ -350,7 +406,7 @@ async def series(sid: int, start: datetime | None = None, end: datetime | None =
             rows = await con.fetch(sql, sid, start, end)
         except Exception:
             rows = await con.fetch(sql.replace(f"FROM {src}", "FROM samples"), sid, start, end)
-    keys = ["rho", "rho_min", "rho_max", "stress", "rs", "us", "up", "temp", "rh"]
+    keys = ["rho", "rho_min", "rho_max", "stress", "rs", "us", "up"]
     res = {"bucket_s": b, "t": [r["t"].timestamp() * 1000 for r in rows]}
     for k in keys:
         res[k] = [r[k] for r in rows]
@@ -359,23 +415,53 @@ async def series(sid: int, start: datetime | None = None, end: datetime | None =
 
 @app.get("/api/sensors/{sid}/export")
 async def export(sid: int, start: datetime, end: datetime,
-                 resolution: str = Query("raw", pattern="^(raw|1s|1m)$"),
+                 resolution: str = Query("raw", pattern="^(raw|1s|1m|env)$"),
                  fmt: str = Query("csv", pattern="^(csv|parquet)$"),
                  _=Depends(current_user)):
-    """Dataset for AI/analysis: CSV streams; Parquet loads into pandas directly."""
-    if resolution == "raw":
-        sql = "SELECT time, us, up, rs, rho, stress, temp, rh FROM samples WHERE sensor_id=$1 AND time>=$2 AND time<$3 ORDER BY time"
+    """Dataset for AI/analysis: CSV streams; Parquet loads into pandas directly.
+    raw/1s/1m: tín hiệu điện từ samples, cột temp/rh lấy từ env_samples (dòng env phủ thời điểm đó).
+    env: chỉ bảng nhiệt độ/độ ẩm."""
+    cols = ["time", "us", "up", "rs", "rho", "stress", "temp", "rh"]
+    if resolution == "env":
+        sql = "SELECT time, temp, rh, n FROM env_samples WHERE sensor_id=$1 AND time>=$2 AND time<$3 ORDER BY time"
+        cols = ["time", "temp", "rh", "n"]
+    elif resolution == "raw":
+        sql = "SELECT time, us, up, rs, rho, stress FROM samples WHERE sensor_id=$1 AND time>=$2 AND time<$3 ORDER BY time"
     else:
         b = 1 if resolution == "1s" else 60
-        sql = f"""SELECT {db.bucket_expr(b)} AS time, avg(us) us, avg(up) up, avg(rs) rs, avg(rho) rho,
-                         avg(stress) stress, avg(temp) temp, avg(rh) rh
+        sql = f"""SELECT {db.bucket_expr(b)} AS time, avg(us) us, avg(up) up, avg(rs) rs, avg(rho) rho, avg(stress) stress
                   FROM samples WHERE sensor_id=$1 AND time>=$2 AND time<$3 GROUP BY 1 ORDER BY 1"""
     name = f"ssc_{sid}_{start:%Y%m%d%H%M}_{end:%Y%m%d%H%M}_{resolution}"
+
+    env_t, env_v = [], []
+    if resolution != "env":
+        async with db.pool.acquire() as con:
+            erows = await con.fetch(
+                "SELECT time, temp, rh FROM env_samples WHERE sensor_id=$1 AND time>=$2 AND time<$3 ORDER BY time",
+                sid, start, end + timedelta(seconds=2 * config.ENV_PERIOD_S))
+        env_t = [r["time"] for r in erows]
+        env_v = [(r["temp"], r["rh"]) for r in erows]
+
+    def env_at(t):
+        """Dòng env ghi ở cuối khoảng chứa t (dòng đầu tiên có time >= t)."""
+        if not env_t:
+            return None, None
+        i = bisect.bisect_left(env_t, t)
+        if i >= len(env_t):
+            i = len(env_t) - 1
+        return env_v[i] if abs((env_t[i] - t).total_seconds()) <= 2 * config.ENV_PERIOD_S else (None, None)
+
+    def row_of(r):
+        d = dict(r)
+        if resolution != "env":
+            d["temp"], d["rh"] = env_at(r["time"])
+        return d
+
     if fmt == "parquet":
         import pandas as pd
         async with db.pool.acquire() as con:
             rows = await con.fetch(sql, sid, start, end)
-        df = pd.DataFrame([dict(r) for r in rows])
+        df = pd.DataFrame([row_of(r) for r in rows], columns=cols)
         buf = io.BytesIO()
         df.to_parquet(buf, index=False)
         buf.seek(0)
@@ -385,11 +471,12 @@ async def export(sid: int, start: datetime, end: datetime,
     async def gen():
         out = io.StringIO()
         w = csv.writer(out)
-        w.writerow(["time", "us", "up", "rs", "rho", "stress", "temp", "rh"])
+        w.writerow(cols)
         async with db.pool.acquire() as con:
             async with con.transaction():
                 async for r in con.cursor(sql, sid, start, end, prefetch=5000):
-                    w.writerow([r["time"].isoformat(), *[r[k] for k in ("us", "up", "rs", "rho", "stress", "temp", "rh")]])
+                    d = row_of(r)
+                    w.writerow([d["time"].isoformat(), *[d[k] for k in cols[1:]]])
                     if out.tell() > 1 << 16:
                         yield out.getvalue()
                         out.seek(0)
@@ -559,6 +646,7 @@ def _nanmean(a):
 
 app.include_router(ota.router)      # nạp firmware OTA: /api/firmware, /api/ota/<token>
 app.include_router(ai_api.router)   # mô hình AI lai: /api/ai/*, /api/sensors/{id}/models/hybrid, ...
+app.include_router(library.router)  # quản lý dữ liệu theo cục: /api/library, phiên ghi, thí nghiệm
 
 
 # ---------------------------------------------------------------- web (built React app)

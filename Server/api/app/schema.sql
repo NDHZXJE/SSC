@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS firmware (
     uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Raw samples, 100 per second per sensor
+-- Raw samples, 100 per second per sensor: tín hiệu điện (Us là kênh chính, xem như dao động ký).
+-- Cột temp/rh chỉ còn dữ liệu cũ; từ 2026-12 nhiệt độ, độ ẩm ghi riêng vào env_samples.
 CREATE TABLE IF NOT EXISTS samples (
     time        TIMESTAMPTZ NOT NULL,
     sensor_id   INTEGER NOT NULL,
@@ -71,10 +72,22 @@ CREATE TABLE IF NOT EXISTS samples (
     rs          REAL,       -- điện trở SSC (Ω)
     rho         REAL,       -- điện trở suất (Ω·m)
     stress      REAL,       -- ứng suất ước tính (MPa), NULL nếu chưa hiệu chuẩn
-    temp        REAL,       -- °C
-    rh          REAL        -- % độ ẩm không khí quanh cục
+    temp        REAL,       -- (cũ) °C
+    rh          REAL        -- (cũ) % độ ẩm
 );
 CREATE INDEX IF NOT EXISTS samples_sensor_time ON samples (sensor_id, time DESC);
+
+-- Nhiệt độ, độ ẩm của từng cục: bảng riêng, 1 dòng mỗi ENV_PERIOD_S giây (mặc định 60 s)
+-- là trung bình các giá trị node gửi trong khoảng đó. Biến đổi chậm nên không cần 100 mẫu/giây.
+CREATE TABLE IF NOT EXISTS env_samples (
+    time        TIMESTAMPTZ NOT NULL,   -- cuối khoảng lấy trung bình
+    sensor_id   INTEGER NOT NULL,
+    device_id   TEXT,
+    temp        REAL,       -- °C (DS18B20 trong bê tông, không có thì cảm biến không khí)
+    rh          REAL,       -- % độ ẩm không khí quanh cục
+    n           INTEGER     -- số gói đã lấy trung bình
+);
+CREATE INDEX IF NOT EXISTS env_samples_sensor_time ON env_samples (sensor_id, time DESC);
 
 CREATE TABLE IF NOT EXISTS calib_runs (
     id          SERIAL PRIMARY KEY,
@@ -201,3 +214,19 @@ CREATE TABLE IF NOT EXISTS experiment_notes (
     created_by  TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Thí nghiệm: một khoảng thời gian có tên trên một cục, để xem lại Us/nhiệt độ của đúng lần đo đó.
+-- Xóa thí nghiệm chỉ xóa nhãn, không đụng tới dữ liệu trong samples.
+CREATE TABLE IF NOT EXISTS experiments (
+    id          SERIAL PRIMARY KEY,
+    sensor_id   INTEGER NOT NULL REFERENCES sensors(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'khac',   -- nen | nhiet | theo-doi | lap-dat | khac
+    t_from      TIMESTAMPTZ NOT NULL,
+    t_to        TIMESTAMPTZ NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS experiments_sensor_time ON experiments (sensor_id, t_from DESC);

@@ -10,6 +10,7 @@ import Calibration from './pages/Calibration'
 import Devices from './pages/Devices'
 import Admin from './pages/Admin'
 import DataEntry from './pages/DataEntry'
+import Library from './pages/Library'
 
 function useHash() {
   const [hash, setHash] = useState(location.hash || '#/')
@@ -34,6 +35,7 @@ function App() {
   else if (page === 'devices') body = <Devices />
   else if (page === 'admin') body = <Admin />
   else if (page === 'data') body = <DataEntry />
+  else if (page === 'library') body = <Library id={arg ? Number(arg) : null} />
   else body = <Overview />
 
   const link = (h, label) => (
@@ -45,6 +47,7 @@ function App() {
         <strong>SSC Monitor</strong>
         <nav>
           {link('#/', t('Tổng quan'))}
+          {link('#/library', t('Dữ liệu'))}
           {link('#/calib', t('Hiệu chuẩn'))}
           {link('#/devices', t('Thiết bị'))}
           {user?.role === 'admin' && link('#/data', t('Nhập dữ liệu'))}

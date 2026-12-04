@@ -25,7 +25,22 @@ TIMESCALE_SETUP = [
               avg(temp) AS temp, avg(rh) AS rh, min(rho) AS rho_min, max(rho) AS rho_max
        FROM samples GROUP BY 1, 2 WITH NO DATA""",
     "SELECT add_continuous_aggregate_policy('samples_1m', start_offset => INTERVAL '1 day', end_offset => INTERVAL '1 minute', schedule_interval => INTERVAL '5 minutes', if_not_exists => TRUE)",
+    "SELECT create_hypertable('env_samples', 'time', chunk_time_interval => INTERVAL '30 days', if_not_exists => TRUE, migrate_data => TRUE)",
 ]
+
+# Chuyển một lần nhiệt độ/độ ẩm cũ (nằm trong samples) sang bảng env_samples, mỗi phút một dòng.
+ENV_BACKFILL = """INSERT INTO env_samples (time, sensor_id, temp, rh, n)
+    SELECT {bucket} + INTERVAL '1 minute', sensor_id, avg(temp), avg(rh), count(*)
+    FROM samples WHERE temp IS NOT NULL OR rh IS NOT NULL GROUP BY 1, 2"""
+
+
+async def _backfill_env(con):
+    if await con.fetchval("SELECT EXISTS (SELECT 1 FROM env_samples)"):
+        return
+    if not await con.fetchval("SELECT EXISTS (SELECT 1 FROM samples WHERE temp IS NOT NULL)"):
+        return
+    n = await con.execute(ENV_BACKFILL.format(bucket=bucket_expr(60)))
+    log.info("Đã chuyển nhiệt độ/độ ẩm cũ sang env_samples: %s", n)
 
 
 async def init():
@@ -46,6 +61,10 @@ async def init():
                     await con.execute(stmt)
                 except Exception as e:
                     log.warning("Bỏ qua bước Timescale (%s): %s", stmt.split()[0:3], e)
+        try:
+            await _backfill_env(con)
+        except Exception as e:
+            log.warning("Không chuyển được nhiệt độ cũ sang env_samples: %s", e)
     log.info("DB sẵn sàng (timescale=%s)", has_timescale)
 
 
