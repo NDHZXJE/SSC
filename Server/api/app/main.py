@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db
 from .auth import admin_user, current_user, ensure_admin, hash_password, make_token, verify_password
-from . import ai_api, ota
+from . import ai_api, library, ota
 from .ingest import ingest
 from .model import fit_linear, k_from_rho0, rho0_to_ref
 
@@ -646,6 +646,7 @@ def _nanmean(a):
 
 app.include_router(ota.router)      # nạp firmware OTA: /api/firmware, /api/ota/<token>
 app.include_router(ai_api.router)   # mô hình AI lai: /api/ai/*, /api/sensors/{id}/models/hybrid, ...
+app.include_router(library.router)  # quản lý dữ liệu theo cục: /api/library, phiên ghi, thí nghiệm
 
 
 # ---------------------------------------------------------------- web (built React app)

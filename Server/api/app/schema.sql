@@ -214,3 +214,19 @@ CREATE TABLE IF NOT EXISTS experiment_notes (
     created_by  TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Thí nghiệm: một khoảng thời gian có tên trên một cục, để xem lại Us/nhiệt độ của đúng lần đo đó.
+-- Xóa thí nghiệm chỉ xóa nhãn, không đụng tới dữ liệu trong samples.
+CREATE TABLE IF NOT EXISTS experiments (
+    id          SERIAL PRIMARY KEY,
+    sensor_id   INTEGER NOT NULL REFERENCES sensors(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'khac',   -- nen | nhiet | theo-doi | lap-dat | khac
+    t_from      TIMESTAMPTZ NOT NULL,
+    t_to        TIMESTAMPTZ NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS experiments_sensor_time ON experiments (sensor_id, t_from DESC);

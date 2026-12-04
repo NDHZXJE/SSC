@@ -112,6 +112,7 @@ export default function SensorDetail({ id }) {
         <h1>{s.code} <span className="muted">{s.name}</span></h1>
         <div className="row">
           <span className="row" style={{ gap: 6 }}><span className={'dot' + (s.device?.online ? ' on' : '')} />{s.device ? `${s.device.id} · ${s.device.online ? 'online' : 'offline'}` : tr('chưa gán thiết bị')}</span>
+          <a href={`#/library/${id}`}><button className="secondary">{tr('Dữ liệu & thí nghiệm')}</button></a>
           {isAdmin() && <a href={`#/calib/${id}`}><button>{tr('Hiệu chuẩn')}</button></a>}
         </div>
       </div>
