@@ -651,4 +651,9 @@ export default {
  "Đoạn ghi từ {a} đến {b}. Kéo sóng sang trái/phải để dời.": "記録 {a} 〜 {b}。波形を左右にドラッグして移動。",
  "nay (đang ghi)": "現在 (記録中)",
  "Xem lại đoạn ghi gần nhất": "最新の記録を再生",
+ "Đặt lại": "リセット",
+ "Nhấp đúp lên màn hình cũng đặt lại": "画面のダブルクリックでもリセット",
+ "Toàn màn hình": "全画面",
+ "Thoát toàn màn hình": "全画面を終了",
+ "Lăn chuột: thời gian/ô · Shift+lăn hoặc lăn trên cột số bên trái: biên độ/ô · Kéo ngang: dời thời gian · Kéo dọc: dời vị trí · Nhấp đúp: đặt lại": "ホイール: 時間/div · Shift+ホイールまたは左の目盛り上: 電圧/div · 横ドラッグ: 時間移動 · 縦ドラッグ: 位置 · ダブルクリック: リセット",
 }
