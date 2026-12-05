@@ -2,8 +2,8 @@
 
 - Bắt đầu: đặt rate_sps cho mạch đang gắn với cục (gói config retained), lưu tốc độ cũ để trả lại.
 - Dừng: đặt t_to và trả mạch về tốc độ cũ.
-- Mẫu vẫn vào bảng samples như mọi lúc; bảng recordings chỉ đánh dấu khoảng thời gian, nên chế độ
-  Xem lại chỉ cho xem trong các khoảng này. Xoá đoạn ghi chỉ xoá mốc, không xoá mẫu.
+- Chỉ mẫu nằm trong đoạn ghi mới được lưu vào bảng samples (ingest.rec_win); ngoài đoạn ghi mẫu chỉ có
+  trong bộ đệm trực tiếp ~120 s. Xoá đoạn ghi chỉ xoá mốc, mẫu đã lưu vẫn còn.
 """
 from __future__ import annotations
 
@@ -82,6 +82,7 @@ async def start_recording(sid: int, body: RecordIn, user=Depends(admin_user)):
             """INSERT INTO recordings (sensor_id, device_id, name, rate_sps, prev_rate, note, created_by)
                VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *""",
             sid, dev["id"], body.name.strip(), body.rate_sps, prev, body.note, user["u"])
+    ingest.invalidate()            # ingest nạp lại khoảng ghi ngay ở gói kế tiếp
     if body.rate_sps != prev:
         _set_rate(dev, body.rate_sps)
     return _row(r)
@@ -89,6 +90,7 @@ async def start_recording(sid: int, body: RecordIn, user=Depends(admin_user)):
 
 async def _stop(con, r):
     await con.execute("UPDATE recordings SET t_to = now() WHERE id = $1 AND t_to IS NULL", r["id"])
+    ingest.invalidate()
     dev = await con.fetchrow("SELECT id, config FROM devices WHERE id = $1", r["device_id"]) if r["device_id"] else None
     if dev and r["prev_rate"] and r["prev_rate"] != r["rate_sps"]:
         _set_rate(dev, r["prev_rate"])
