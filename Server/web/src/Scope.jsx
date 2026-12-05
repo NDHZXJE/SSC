@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { api, isAdmin } from './api'
 import { t as tr } from './i18n'
 
 // Dao động ký trực tuyến cho điện áp Us của một cục SSC.
 // Trực tiếp: node gửi gói 100 mẫu mỗi giây; trang hỏi /scope mỗi 300 ms rồi vẽ trễ đúng bằng độ trễ của gói,
 // nên vệt sóng trôi đều như trên máy hiện sóng thay vì nhảy từng giây.
-// Xem lại: cùng màn hình đó nhưng đọc mẫu gốc đã lưu trong bảng samples (/raw), kéo hoặc bấm ◀ ▶ để dời.
+// Ghi: bấm ● Ghi (chọn tốc độ lấy mẫu) rồi ■ Dừng ghi; server đặt tốc độ cho mạch và đánh dấu đoạn ghi.
+// Xem lại: chỉ xem trong các đoạn đã ghi, đọc mẫu gốc đã lưu trong bảng samples (/raw), kéo hoặc bấm ◀ ▶ để dời.
 
 const TDIV = [0.05, 0.1, 0.2, 0.5, 1, 2, 5]                       // giây / ô
 const TDIV_REVIEW = [...TDIV, 10, 30, 60]                         // xem lại: tới 10 phút một màn
@@ -13,6 +14,9 @@ const VDIV = [1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 0.01, 0.02, 
 const NX = 10, NY = 8                                             // số ô ngang, dọc
 const KEEP_MS = 120_000                                           // giữ tối đa 120 s (bằng LIVE_BUFFER_S của server)
 const C1 = '#f5c518', C2 = '#2ec4f1'
+const REC_RATES = [100, 50, 25, 10, 5]                            // tốc độ mạch nhận (mẫu/giây)
+const fmtDur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60
+  return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(x).padStart(2, '0')}` }
 
 export function fmtV(v, digits = 3) {
   if (v === null || v === undefined || !Number.isFinite(v)) return '–'
@@ -69,25 +73,95 @@ export default function Scope({ sensorId, height = 340, jump }) {
   const [rStart, setRStart] = useState(null)                        // mép trái khi xem lại (ms)
   const [rInfo, setRInfo] = useState({ first: null, last: null, loading: false })
   const [noLive, setNoLive] = useState(false)
+  const [recs, setRecs] = useState(null)                            // các đoạn ghi, mới nhất trước
+  const [recId, setRecId] = useState(null)                          // đoạn đang xem lại
+  const [recRate, setRecRate] = useState(100)
+  const [recName, setRecName] = useState('')
+  const [recErr, setRecErr] = useState('')
+  const [notice, setNotice] = useState('')
+  const [, setTickN] = useState(0)                                  // làm mới đồng hồ đang ghi
+  const recsRef = useRef([])
   const opts = useRef({})
   const span = tdiv * NX * 1000
   opts.current = { run, tdiv, vdiv, ac, ch2, mode, rStart, loading: rInfo.loading }
+  const active = recs?.find(r => r.active)
+  const sel = recs?.find(r => r.id === recId) || null
+  const admin = isAdmin()
 
-  const review = (start, td = tdiv) => {
+  const loadRecs = async () => {
+    const r = await api(`/sensors/${sensorId}/recordings`).catch(() => null)
+    if (r) { recsRef.current = r; setRecs(r) }
+    return r || recsRef.current
+  }
+  useEffect(() => {
+    setRecs(null); setRecId(null); loadRecs()
+    const h = setInterval(loadRecs, 5000)
+    const k = setInterval(() => setTickN(n => n + 1), 1000)
+    return () => { clearInterval(h); clearInterval(k) }
+  }, [sensorId])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const recEnd = r => (r.t_to ? Date.parse(r.t_to) : Date.now() - clock.current.offset)
+  // giữ khung xem trong đoạn ghi: khung dài hơn đoạn thì đặt mép trái ở đầu đoạn
+  const clamp = (start, r, sp) => {
+    if (!r) return start
+    const a = Date.parse(r.t_from), b = recEnd(r)
+    if (b - a <= sp) return a
+    return Math.min(Math.max(start, a), b - sp)
+  }
+  const review = (start, td = tdiv, r = sel) => {
     if (!TDIV_REVIEW.includes(td)) td = 1
-    setTdiv(td); setMode('review'); setRStart(start); view.current.c1 = null; view.current.d1 = null
+    setTdiv(td); setMode('review'); setRStart(clamp(start, r, td * NX * 1000)); view.current.c1 = null; view.current.d1 = null
+  }
+  const openRec = (r, where = 'start', td = tdiv) => {
+    if (!r) { setRecId(null); setMode('review'); setRStart(null); rbuf.current = { t: [], us: [], up: [] }; return }
+    if (!TDIV_REVIEW.includes(td)) td = 1
+    const sp = td * NX * 1000
+    setRecId(r.id)
+    review(where === 'end' ? recEnd(r) - sp : Date.parse(r.t_from), td, r)
   }
   const goLive = () => {
     if (!TDIV.includes(tdiv)) setTdiv(5)
-    setMode('live'); view.current.c1 = null; view.current.d1 = null
+    setNotice(''); setMode('live'); view.current.c1 = null; view.current.d1 = null
   }
-  const latest = async () => {
-    const r = await api(`/sensors/${sensorId}/raw?seconds=0.1`).catch(() => null)
-    if (r?.last) review(r.last - span)
+  const latest = async () => {                                     // mở đoạn ghi mới nhất, xem phần cuối
+    setNotice('')
+    const r = await loadRecs()
+    openRec(r[0], 'end')
   }
 
-  // nhảy tới thời điểm được chọn từ biểu đồ lịch sử
-  useEffect(() => { if (jump?.t) review(jump.t - span / 2) }, [jump?.n])   // eslint-disable-line react-hooks/exhaustive-deps
+  const startRec = async () => {
+    setRecErr('')
+    try {
+      await api(`/sensors/${sensorId}/recordings`, { method: 'POST', body: { rate_sps: recRate, name: recName } })
+      setRecName('')
+    } catch (e) { setRecErr(e.message || String(e)) }
+    loadRecs()
+  }
+  const stopRec = async () => {
+    setRecErr('')
+    try { await api(`/recordings/${active.id}/stop`, { method: 'POST' }) } catch (e) { setRecErr(e.message || String(e)) }
+    loadRecs()
+  }
+  const delRec = async r => {
+    if (!window.confirm(tr('Xoá đoạn ghi "{n}"? Mẫu đã lưu vẫn còn, chỉ mất mốc đoạn ghi.', { n: r.name || new Date(r.t_from).toLocaleString() }))) return
+    await api(`/recordings/${r.id}`, { method: 'DELETE' }).catch(e => setRecErr(e.message || String(e)))
+    const l = await loadRecs()
+    openRec(l[0], 'start')
+  }
+
+  // nhảy tới thời điểm được chọn từ biểu đồ lịch sử: chỉ trong đoạn ghi chứa thời điểm đó (hoặc đoạn gần nhất)
+  useEffect(() => {
+    if (!jump?.t) return
+    (async () => {
+      const l = await loadRecs()
+      if (!l.length) { setNotice(tr('Chưa có đoạn ghi nào. Bấm ● Ghi ở chế độ Trực tiếp để ghi.')); openRec(null); return }
+      const dist = r => { const a = Date.parse(r.t_from), b = recEnd(r); return jump.t < a ? a - jump.t : jump.t > b ? jump.t - b : 0 }
+      const r = l.reduce((x, y) => (dist(y) < dist(x) ? y : x))
+      setNotice(dist(r) ? tr('Thời điểm đã chọn không nằm trong đoạn ghi nào; đang mở đoạn ghi gần nhất.') : '')
+      setRecId(r.id)
+      review(jump.t - span / 2, tdiv, r)
+    })()
+  }, [jump?.n])   // eslint-disable-line react-hooks/exhaustive-deps
 
   // tải mẫu đã lưu cho khung đang xem lại
   useEffect(() => {
@@ -99,12 +173,18 @@ export default function Scope({ sensorId, height = 340, jump }) {
         const end = new Date(rStart + span).toISOString()
         const r = await api(`/sensors/${sensorId}/raw?end=${encodeURIComponent(end)}&seconds=${span / 1000}`)
         if (stop) return
+        const rr = recsRef.current.find(x => x.id === recId)
+        if (rr) {                                                   // chỉ giữ mẫu trong đoạn ghi
+          const a = Date.parse(rr.t_from), b = rr.t_to ? Date.parse(rr.t_to) : Infinity
+          const i0 = lowerBound(r.t, a), i1 = lowerBound(r.t, b)
+          r.t = r.t.slice(i0, i1); r.us = r.us.slice(i0, i1); r.up = r.up.slice(i0, i1)
+        }
         rbuf.current = { t: r.t, us: r.us, up: r.up }
         setRInfo({ first: r.first, last: r.last, loading: false })
       } catch { if (!stop) setRInfo(x => ({ ...x, loading: false })) }
     }, 120)
     return () => { stop = true; clearTimeout(h) }
-  }, [mode, rStart, span, sensorId])
+  }, [mode, rStart, span, sensorId, recId])
 
   // ---- lấy dữ liệu
   useEffect(() => {
@@ -326,6 +406,9 @@ export default function Scope({ sensorId, height = 340, jump }) {
           <button className={mode === 'live' ? '' : 'secondary'} onClick={goLive}>{tr('Trực tiếp')}</button>
           <button className={mode === 'review' ? '' : 'secondary'} onClick={() => (mode === 'review' ? null : latest())}>{tr('Xem lại')}</button>
         </div>
+        {active
+          ? <span className="rec-on">● REC {fmtDur((recEnd(active) - Date.parse(active.t_from)) / 1000)} · {active.rate_sps} {tr('mẫu/s')}</span>
+          : null}
         {mode === 'live' && <button className={run ? 'secondary' : ''} onClick={() => setRun(!run)}>{run ? tr('Dừng') : tr('Chạy')}</button>}
         <label>{tr('Thời gian')}
           <select value={tdiv} onChange={e => {
@@ -344,7 +427,41 @@ export default function Scope({ sensorId, height = 340, jump }) {
         <label className="chk"><input type="checkbox" checked={ac} onChange={e => setAc(e.target.checked)} /> {tr('Ghép AC (bỏ thành phần DC)')}</label>
         <label className="chk"><input type="checkbox" checked={ch2} onChange={e => setCh2(e.target.checked)} /> {tr('CH2: điện áp nguồn Up')}</label>
       </div>
-      {mode === 'review' && rStart !== null && <div className="row scope-ctl">
+      {mode === 'live' && <div className="row scope-ctl">
+        {active
+          ? <>
+            <span className="small">{tr('Đang ghi')} <b>{active.name || new Date(active.t_from).toLocaleTimeString()}</b> · {tr('từ')} {new Date(active.t_from).toLocaleString()} · {active.rate_sps} {tr('mẫu/s')}</span>
+            {admin && <button className="danger" onClick={stopRec}>■ {tr('Dừng ghi')}</button>}
+          </>
+          : admin ? <>
+            <label>{tr('Tốc độ ghi')}
+              <select value={recRate} onChange={e => setRecRate(Number(e.target.value))}>
+                {REC_RATES.map(x => <option key={x} value={x}>{x} {tr('mẫu/s')}</option>)}
+              </select>
+            </label>
+            <input placeholder={tr('Tên đoạn ghi (tuỳ chọn)')} value={recName} maxLength={200}
+              onChange={e => setRecName(e.target.value)} style={{ width: 220 }} />
+            <button className="rec-btn" onClick={startRec}>● {tr('Ghi')}</button>
+            <span className="muted small">{tr('Khi ghi, mạch chuyển sang tốc độ đã chọn; dừng ghi thì trả về tốc độ cũ.')}</span>
+          </> : <span className="muted small">{tr('Chỉ quản trị viên được bắt đầu ghi.')}</span>}
+        {recErr && <span className="error small">{recErr}</span>}
+      </div>}
+      {mode === 'review' && <div className="row scope-ctl">
+        <label>{tr('Đoạn ghi')}
+          <select value={recId ?? ''} onChange={e => { setNotice(''); openRec(recs?.find(r => r.id === Number(e.target.value))) }}>
+            {!recs?.length && <option value="">{tr('Chưa có đoạn ghi')}</option>}
+            {recs?.map(r => <option key={r.id} value={r.id}>
+              {r.active ? '● ' : ''}{r.name ? `${r.name} · ` : ''}{new Date(r.t_from).toLocaleString()} · {fmtDur(r.seconds)} · {r.rate_sps} {tr('mẫu/s')}
+            </option>)}
+          </select>
+        </label>
+        {sel && <button className="secondary" onClick={() => openRec(sel, 'start')}>{tr('Đầu đoạn')}</button>}
+        {sel && <button className="secondary" onClick={() => openRec(sel, 'end')}>{tr('Cuối đoạn')}</button>}
+        {sel && admin && !sel.active && <button className="secondary" onClick={() => delRec(sel)}>{tr('Xoá đoạn ghi')}</button>}
+        {notice && <span className="muted small">{notice}</span>}
+        {recs && !recs.length && <span className="muted small">{tr('Chưa có đoạn ghi nào. Bấm ● Ghi ở chế độ Trực tiếp để ghi.')}</span>}
+      </div>}
+      {mode === 'review' && rStart !== null && sel && <div className="row scope-ctl">
         <label>{tr('Từ lúc')}
           <input type="datetime-local" step="1" value={toInput(rStart)}
             onChange={e => { const ms = new Date(e.target.value).getTime(); if (Number.isFinite(ms)) review(ms) }} />
@@ -353,15 +470,14 @@ export default function Scope({ sensorId, height = 340, jump }) {
         <button className="secondary" title={tr('Lùi nửa màn')} onClick={() => step(-0.5)}>◀</button>
         <button className="secondary" title={tr('Tới nửa màn')} onClick={() => step(0.5)}>▶</button>
         <button className="secondary" title={tr('Tới một màn')} onClick={() => step(1)}>⏩</button>
-        <button className="secondary" onClick={latest}>{tr('Mẫu mới nhất')}</button>
         <span className="muted small">
-          {rInfo.first && rInfo.last ? tr('Đã lưu từ {a} đến {b}. Kéo sóng sang trái/phải để dời.', {
-            a: new Date(rInfo.first).toLocaleString(), b: new Date(rInfo.last).toLocaleString() }) : ''}
+          {tr('Đoạn ghi từ {a} đến {b}. Kéo sóng sang trái/phải để dời.', {
+            a: new Date(sel.t_from).toLocaleString(), b: sel.t_to ? new Date(sel.t_to).toLocaleString() : tr('nay (đang ghi)') })}
         </span>
       </div>}
       {mode === 'live' && noLive && <div className="row scope-ctl">
         <span className="muted small">{tr('Không có tín hiệu trực tiếp.')}</span>
-        <button className="secondary" onClick={latest}>{tr('Xem lại dữ liệu đã lưu gần nhất')}</button>
+        <button className="secondary" onClick={latest}>{tr('Xem lại đoạn ghi gần nhất')}</button>
       </div>}
       <canvas ref={cv} style={{ width: '100%', height, display: 'block', borderRadius: 6, cursor: mode === 'review' ? 'grab' : 'crosshair' }}
         onMouseMove={onMove} onMouseLeave={onLeave} onMouseDown={onDown} onMouseUp={onUp} />
