@@ -12,3 +12,8 @@ ONLINE_TIMEOUT_S = int(os.getenv("ONLINE_TIMEOUT_S", "10"))
 LIVE_BUFFER_S = int(os.getenv("LIVE_BUFFER_S", "120"))
 ENV_PERIOD_S = float(os.getenv("ENV_PERIOD_S", "60"))   # chu kỳ ghi nhiệt độ/độ ẩm vào env_samples (giây)
 STATIC_DIR = os.getenv("STATIC_DIR", os.path.join(os.path.dirname(__file__), "..", "static"))
+
+# Lọc gai Us (despike.py): thay mẫu lệch quá max(K·σ nhiễu của gói, MIN_V) so với trung vị 5 mẫu. Đặt DESPIKE=0 để tắt.
+DESPIKE = os.getenv("DESPIKE", "1") not in ("0", "false", "no")
+DESPIKE_K = float(os.getenv("DESPIKE_K", "4"))
+DESPIKE_MIN_V = float(os.getenv("DESPIKE_MIN_V", "0.00015"))   # 150 µV

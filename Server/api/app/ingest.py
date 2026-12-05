@@ -31,6 +31,7 @@ import paho.mqtt.client as mqtt
 
 from . import config, db
 from . import hybrid
+from .despike import Despiker
 from .model import ActiveModel, rho_from_rs, rs_from_voltages
 
 log = logging.getLogger("ssc.ingest")
@@ -58,13 +59,14 @@ class Ingest:
         self.live: dict[int, deque] = {}
         self.last_rho: dict[int, tuple[float, float]] = {}   # sensor_id -> (giờ máy, rho trung bình gói gần nhất)
         self.flags: dict[int, str] = {}                        # cờ của mô hình lai theo cục
+        self.despiker = Despiker()                             # lọc gai Us do nhịp phát Wi-Fi
         self.env_acc: dict[int, list] = {}                     # sensor_id -> [t_bắt_đầu, Σtemp, n_temp, Σrh, n_rh, n, device]
         self.env_last: dict[int, dict] = {}                    # dòng env gần nhất của mỗi cục
         # Đoạn ghi đang mở (hoặc vừa dừng < 2 phút) theo cục: [(từ ms, đến ms)]. Chỉ mẫu nằm trong
         # các khoảng này mới ghi vào bảng samples; ngoài đoạn ghi chỉ có trong bộ đệm trực tiếp.
         self.rec_win: dict[int, list[tuple[float, float]]] = {}
         self.connected = False
-        self.stats = {"packets": 0, "samples": 0, "errors": 0}
+        self.stats = {"packets": 0, "samples": 0, "errors": 0, "despiked": 0}
         self.tasks: list[asyncio.Task] = []
 
     # ---------- lifecycle ----------
@@ -223,7 +225,8 @@ class Ingest:
         self.stats["packets"] += 1
         if ctx is None:
             return  # chưa gán cục: chỉ cập nhật trạng thái online
-        us = np.asarray(d["us"], dtype=float)
+        us, n_fix = self.despiker.apply(ctx.sensor_id, np.asarray(d["us"], dtype=float))
+        self.stats["despiked"] += n_fix
         n = len(us)
         up = d.get("up")
         up = np.full(n, float(up)) if np.isscalar(up) else np.asarray(up, dtype=float)
