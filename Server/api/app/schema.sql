@@ -230,3 +230,20 @@ CREATE TABLE IF NOT EXISTS experiments (
     updated_at  TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS experiments_sensor_time ON experiments (sensor_id, t_from DESC);
+
+-- Đoạn ghi bấm trên dao động ký: chỉ những khoảng này hiện ở chế độ Xem lại. Khi bắt đầu ghi, server
+-- đặt tốc độ lấy mẫu của mạch (rate_sps) và trả lại tốc độ cũ (prev_rate) khi dừng. t_to NULL = đang ghi.
+CREATE TABLE IF NOT EXISTS recordings (
+    id          SERIAL PRIMARY KEY,
+    sensor_id   INTEGER NOT NULL REFERENCES sensors(id) ON DELETE CASCADE,
+    device_id   TEXT,
+    name        TEXT NOT NULL DEFAULT '',
+    rate_sps    INTEGER NOT NULL,
+    prev_rate   INTEGER,
+    t_from      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    t_to        TIMESTAMPTZ,
+    note        TEXT NOT NULL DEFAULT '',
+    created_by  TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS recordings_sensor_time ON recordings (sensor_id, t_from DESC);
