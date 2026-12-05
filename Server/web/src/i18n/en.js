@@ -651,4 +651,9 @@ export default {
  "Đoạn ghi từ {a} đến {b}. Kéo sóng sang trái/phải để dời.": "Recording from {a} to {b}. Drag the trace left/right to pan.",
  "nay (đang ghi)": "now (recording)",
  "Xem lại đoạn ghi gần nhất": "Review latest recording",
+ "Đặt lại": "Reset",
+ "Nhấp đúp lên màn hình cũng đặt lại": "Double-click the screen also resets",
+ "Toàn màn hình": "Full screen",
+ "Thoát toàn màn hình": "Exit full screen",
+ "Lăn chuột: thời gian/ô · Shift+lăn hoặc lăn trên cột số bên trái: biên độ/ô · Kéo ngang: dời thời gian · Kéo dọc: dời vị trí · Nhấp đúp: đặt lại": "Wheel: time/div · Shift+wheel or wheel over the left scale: volts/div · Drag sideways: move in time · Drag up/down: position · Double-click: reset",
 }

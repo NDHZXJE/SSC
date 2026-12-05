@@ -56,7 +56,13 @@ function lowerBound(a, x) {
   return lo
 }
 
-export default function Scope({ sensorId, height = 340, jump }) {
+// chiều cao mặc định: khoảng 2/3 màn hình (440–980 px); toàn màn hình thì chiếm hết
+export default function Scope({ sensorId, height: fixedHeight, jump }) {
+  const wrap = useRef(null)
+  const [full, setFull] = useState(false)
+  const [winH, setWinH] = useState(() => window.innerHeight)
+  const height = full ? Math.max(300, winH - 190) : (fixedHeight ?? Math.round(Math.min(Math.max(winH * 0.66, 440), 980)))
+  const [hoff, setHoff] = useState(0)                               // trực tiếp: lùi về quá khứ trong bộ đệm (ms)
   const cv = useRef(null)
   const buf = useRef({ t: [], us: [], up: [] })
   const rbuf = useRef({ t: [], us: [], up: [] })                   // dữ liệu đang xem lại
@@ -83,7 +89,7 @@ export default function Scope({ sensorId, height = 340, jump }) {
   const recsRef = useRef([])
   const opts = useRef({})
   const span = tdiv * NX * 1000
-  opts.current = { run, tdiv, vdiv, ac, ch2, mode, rStart, loading: rInfo.loading }
+  opts.current = { run, tdiv, vdiv, ac, ch2, mode, rStart, hoff, loading: rInfo.loading }
   const active = recs?.find(r => r.active)
   const sel = recs?.find(r => r.id === recId) || null
   const admin = isAdmin()
@@ -110,18 +116,20 @@ export default function Scope({ sensorId, height = 340, jump }) {
   }
   const review = (start, td = tdiv, r = sel) => {
     if (!TDIV_REVIEW.includes(td)) td = 1
-    setTdiv(td); setMode('review'); setRStart(clamp(start, r, td * NX * 1000)); view.current.c1 = null; view.current.d1 = null
+    setTdiv(td); setMode('review'); setRStart(clamp(start, r, td * NX * 1000))
+    if (!view.current.posLock) { view.current.c1 = null; view.current.d1 = null }
   }
   const openRec = (r, where = 'start', td = tdiv) => {
     if (!r) { setRecId(null); setMode('review'); setRStart(null); rbuf.current = { t: [], us: [], up: [] }; return }
     if (!TDIV_REVIEW.includes(td)) td = 1
     const sp = td * NX * 1000
     setRecId(r.id)
+    view.current.posLock = false; view.current.c1 = null; view.current.d1 = null
     review(where === 'end' ? recEnd(r) - sp : Date.parse(r.t_from), td, r)
   }
   const goLive = () => {
     if (!TDIV.includes(tdiv)) setTdiv(5)
-    setNotice(''); setMode('live'); view.current.c1 = null; view.current.d1 = null
+    setNotice(''); setMode('live'); setHoff(0); view.current.posLock = false; view.current.c1 = null; view.current.d1 = null
   }
   const latest = async () => {                                     // mở đoạn ghi mới nhất, xem phần cuối
     setNotice('')
@@ -239,9 +247,12 @@ export default function Scope({ sensorId, height = 340, jump }) {
 
       const span = o.tdiv * NX * 1000
       let tEnd = Date.now() - c.offset - c.lag
-      if (rv) tEnd = (o.rStart ?? 0) + span
-      else if (!o.run) tEnd = v.frozen ?? (v.frozen = tEnd)
-      else v.frozen = null
+      if (rv) tEnd = (o.rStart ?? 0) + span + (v.panMs || 0)
+      else {
+        if (!o.run) tEnd = v.frozen ?? (v.frozen = tEnd)
+        else v.frozen = null
+        tEnd -= o.hoff
+      }
       const t0 = tEnd - span
       const i0 = lowerBound(b.t, t0), i1 = lowerBound(b.t, tEnd)
       const s1 = stats(b.us, i0, i1)
@@ -255,8 +266,10 @@ export default function Scope({ sensorId, height = 340, jump }) {
           if (!v.d1 || want > v.d1 || want < v.d1 / 2.5) v.d1 = want
         } else v.d1 = o.vdiv
         const lo = (o.ac ? s1.min - s1.mean : s1.min), hi = (o.ac ? s1.max - s1.mean : s1.max)
-        if (v.c1 === null || lo < v.c1 - v.d1 * NY * 0.45 || hi > v.c1 + v.d1 * NY * 0.45 || o.ac !== v.acPrev)
-          v.c1 = Math.round(base / v.d1) * v.d1
+        // vị trí dọc do người dùng kéo/zoom (posLock) thì giữ nguyên, không tự canh giữa
+        if (v.c1 === null || o.ac !== v.acPrev ||
+            (!v.posLock && (lo < v.c1 - v.d1 * NY * 0.45 || hi > v.c1 + v.d1 * NY * 0.45)))
+          v.c1 = v.posLock && v.c1 !== null && o.ac === v.acPrev ? v.c1 : Math.round(base / v.d1) * v.d1
         v.acPrev = o.ac
       }
       if (s2) {
@@ -320,8 +333,16 @@ export default function Scope({ sensorId, height = 340, jump }) {
       if (s2) trace(b.up, v.c2, v.d2, C2, 0)
       if (s1) trace(b.us, v.c1, v.d1, C1, o.ac ? s1.mean : 0)
 
+      // mốc 0 V của CH1 (như ký hiệu "1▶" trên máy hiện sóng)
+      if (s1 && v.d1) {
+        const y0 = H / 2 - (0 - v.c1) / v.d1 * dy
+        const yy = Math.min(Math.max(y0, 8), H - 8)
+        g.fillStyle = C1; g.beginPath()
+        g.moveTo(0, yy - 7); g.lineTo(11, yy); g.lineTo(0, yy + 7); g.fill()
+        if (y0 !== yy) { g.font = '10px ui-monospace, monospace'; g.textBaseline = 'middle'; g.fillText(y0 < yy ? '▲' : '▼', 13, yy) }
+      }
       // chữ trên màn hình
-      g.font = '12px ui-monospace, SFMono-Regular, Consolas, monospace'
+      g.font = '13px ui-monospace, SFMono-Regular, Consolas, monospace'
       g.textBaseline = 'top'
       if (s1 && v.d1) {
         g.fillStyle = C1
@@ -329,7 +350,7 @@ export default function Scope({ sensorId, height = 340, jump }) {
         g.fillStyle = 'rgba(245,197,24,.75)'
         for (let j = 1; j < NY; j++) {
           const val = v.c1 + (NY / 2 - j) * v.d1
-          g.fillText(o.ac ? fmtV(val, 2) : fmtV(val, 3), 6, j * dy + 2)
+          g.fillText(o.ac ? fmtV(val, 2) : fmtV(val, 3), 16, j * dy + 2)
         }
       }
       if (s2 && v.d2) {
@@ -347,7 +368,7 @@ export default function Scope({ sensorId, height = 340, jump }) {
         g.fillText(`${tr('XEM LẠI')}  ${new Date(t0).toLocaleString()} → ${new Date(tEnd).toLocaleTimeString()}`, W - 8, H - 6)
       } else {
         g.fillStyle = o.run ? '#3fb950' : '#f85149'
-        g.fillText(o.run ? 'RUN' : 'STOP', W - 8, H - 6)
+        g.fillText((o.hoff ? `◀ −${(o.hoff / 1000).toFixed(1)} s   ` : '') + (o.run ? 'RUN' : 'STOP'), W - 8, H - 6)
       }
       g.textAlign = 'left'
       if (!s1) {
@@ -383,24 +404,100 @@ export default function Scope({ sensorId, height = 340, jump }) {
     }
     raf = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(raf)
-  }, [height])
+  }, [height])   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onMove = e => {
-    const r = cv.current.getBoundingClientRect()
-    view.current.hover = e.clientX - r.left
-    if (drag.current && mode === 'review') drag.current.dx = e.clientX - drag.current.x
+  // ---- chuột: lăn = đổi thời gian/ô (quanh con trỏ); Shift+lăn hoặc lăn trên trục trái = đổi biên độ/ô;
+  // kéo ngang = dời theo thời gian, kéo dọc = dời vị trí dọc; nhấp đúp = đặt lại như ban đầu.
+  const AXIS_W = 90
+  const pos = e => { const r = cv.current.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, W: r.width, H: r.height } }
+  const zoomV = (dir, y, H) => {
+    const v = view.current
+    const cur = v.d1 ?? (vdiv === 'auto' ? 1e-3 : vdiv)
+    let i = VDIV.findIndex(x => x >= cur * 0.999); if (i < 0) i = VDIV.length - 1
+    const ni = Math.min(Math.max(i + dir, 0), VDIV.length - 1), nd = VDIV[ni]
+    if (nd === cur) return
+    if (v.c1 !== null) {                                            // giữ nguyên giá trị dưới con trỏ
+      const k = (H / 2 - y) / (H / NY)
+      v.c1 = v.c1 + k * cur - k * nd
+      v.posLock = true
+    }
+    v.d1 = nd; setVdiv(nd)
   }
-  const onLeave = () => { view.current.hover = null; drag.current = null }
-  const onDown = e => { if (mode === 'review') drag.current = { x: e.clientX, dx: 0, start: rStart } }
-  const onUp = () => {                                             // kéo sang phải = lùi về quá khứ
+  const zoomT = (dir, x, W) => {
+    const list = mode === 'review' ? TDIV_REVIEW : TDIV
+    let i = list.indexOf(tdiv); if (i < 0) i = list.indexOf(1)
+    const ni = Math.min(Math.max(i + dir, 0), list.length - 1), td = list[ni]
+    if (td === tdiv) return
+    if (mode === 'review' && rStart !== null) {                     // giữ thời điểm dưới con trỏ
+      const tc = rStart + x / W * span
+      review(tc - x / W * td * NX * 1000, td)
+    } else {
+      setTdiv(td)
+      setHoff(h => Math.max(0, Math.min(h, KEEP_MS - td * NX * 1000)))
+    }
+  }
+  const wheelRef = useRef(null)
+  wheelRef.current = e => {
+    e.preventDefault()
+    const p = pos(e), dir = e.deltaY > 0 ? 1 : -1                   // lăn xuống = thu nhỏ (div lớn hơn)
+    if (e.shiftKey || e.ctrlKey || p.x < AXIS_W) zoomV(dir, p.y, p.H); else zoomT(dir, p.x, p.W)
+  }
+  useEffect(() => {
+    const el = cv.current
+    const h = e => wheelRef.current(e)
+    el.addEventListener('wheel', h, { passive: false })
+    return () => el.removeEventListener('wheel', h)
+  }, [])
+  useEffect(() => {                                                 // toàn màn hình
+    const onFs = () => setFull(document.fullscreenElement === wrap.current)
+    const onRs = () => setWinH(window.innerHeight)
+    document.addEventListener('fullscreenchange', onFs); window.addEventListener('resize', onRs)
+    return () => { document.removeEventListener('fullscreenchange', onFs); window.removeEventListener('resize', onRs) }
+  }, [])
+  const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : wrap.current?.requestFullscreen?.())
+
+  const onDown = e => {
+    if (e.button !== 0) return
+    const p = pos(e)
+    drag.current = { x: p.x, y: p.y, axis: null, start: rStart, hoff, c1: view.current.c1 }
+    cv.current.setPointerCapture?.(e.pointerId)
+  }
+  const onMove = e => {
+    const p = pos(e), v = view.current
+    v.hover = p.x
+    const d = drag.current
+    if (!d) return
+    const dx = p.x - d.x, dyy = p.y - d.y
+    if (!d.axis && Math.hypot(dx, dyy) > 5) d.axis = Math.abs(dx) >= Math.abs(dyy) ? 'x' : 'y'
+    if (d.axis === 'y' && v.d1 && d.c1 !== null) {                  // kéo dọc: dời vết lên/xuống
+      v.c1 = d.c1 + dyy / (p.H / NY) * v.d1
+      v.posLock = true
+    } else if (d.axis === 'x') {                                    // kéo ngang: sang phải = lùi về quá khứ
+      const ms = dx / p.W * span
+      if (mode === 'review') v.panMs = -ms
+      else setHoff(Math.max(0, Math.min(d.hoff + ms, KEEP_MS - span)))
+    }
+  }
+  const onUp = e => {
     const d = drag.current; drag.current = null
-    if (!d || Math.abs(d.dx) < 4) return
-    review(d.start - d.dx / cv.current.clientWidth * span)
+    cv.current.releasePointerCapture?.(e.pointerId)
+    const v = view.current
+    if (d?.axis === 'x' && mode === 'review') {
+      const pan = v.panMs || 0
+      v.panMs = 0
+      review(d.start + pan)
+    }
+  }
+  const onLeave = () => { view.current.hover = null }
+  const onDbl = () => {                                             // đặt lại vị trí và thang
+    const v = view.current
+    v.posLock = false; v.c1 = null; v.d1 = null
+    setVdiv('auto'); setHoff(0)
   }
   const step = f => review(rStart + f * span)
 
   return (
-    <div className="scope">
+    <div className={'scope' + (full ? ' scope-full' : '')} ref={wrap}>
       <div className="row scope-ctl">
         <div className="seg">
           <button className={mode === 'live' ? '' : 'secondary'} onClick={goLive}>{tr('Trực tiếp')}</button>
@@ -426,6 +523,8 @@ export default function Scope({ sensorId, height = 340, jump }) {
         </label>
         <label className="chk"><input type="checkbox" checked={ac} onChange={e => setAc(e.target.checked)} /> {tr('Ghép AC (bỏ thành phần DC)')}</label>
         <label className="chk"><input type="checkbox" checked={ch2} onChange={e => setCh2(e.target.checked)} /> {tr('CH2: điện áp nguồn Up')}</label>
+        <button className="secondary" onClick={onDbl} title={tr('Nhấp đúp lên màn hình cũng đặt lại')}>{tr('Đặt lại')}</button>
+        <button className="secondary" onClick={toggleFull}>{full ? tr('Thoát toàn màn hình') : '⛶ ' + tr('Toàn màn hình')}</button>
       </div>
       {mode === 'live' && <div className="row scope-ctl">
         {active
@@ -479,8 +578,9 @@ export default function Scope({ sensorId, height = 340, jump }) {
         <span className="muted small">{tr('Không có tín hiệu trực tiếp.')}</span>
         <button className="secondary" onClick={latest}>{tr('Xem lại đoạn ghi gần nhất')}</button>
       </div>}
-      <canvas ref={cv} style={{ width: '100%', height, display: 'block', borderRadius: 6, cursor: mode === 'review' ? 'grab' : 'crosshair' }}
-        onMouseMove={onMove} onMouseLeave={onLeave} onMouseDown={onDown} onMouseUp={onUp} />
+      <canvas ref={cv} style={{ width: '100%', height, display: 'block', borderRadius: 6, cursor: drag.current ? 'grabbing' : 'crosshair', touchAction: 'none' }}
+        onPointerMove={onMove} onPointerLeave={onLeave} onPointerDown={onDown} onPointerUp={onUp} onDoubleClick={onDbl} />
+      <div className="muted small scope-hint">{tr('Lăn chuột: thời gian/ô · Shift+lăn hoặc lăn trên cột số bên trái: biên độ/ô · Kéo ngang: dời thời gian · Kéo dọc: dời vị trí · Nhấp đúp: đặt lại')}</div>
       <div className="scope-meas mono">
         <span><b style={{ color: C1 }}>{tr('Trung bình')}</b> {fmtV(meas?.mean, 4)}</span>
         <span><b>Min</b> {fmtV(meas?.min, 4)}</span>
