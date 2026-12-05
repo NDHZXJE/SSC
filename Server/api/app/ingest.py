@@ -60,6 +60,9 @@ class Ingest:
         self.flags: dict[int, str] = {}                        # cờ của mô hình lai theo cục
         self.env_acc: dict[int, list] = {}                     # sensor_id -> [t_bắt_đầu, Σtemp, n_temp, Σrh, n_rh, n, device]
         self.env_last: dict[int, dict] = {}                    # dòng env gần nhất của mỗi cục
+        # Đoạn ghi đang mở (hoặc vừa dừng < 2 phút) theo cục: [(từ ms, đến ms)]. Chỉ mẫu nằm trong
+        # các khoảng này mới ghi vào bảng samples; ngoài đoạn ghi chỉ có trong bộ đệm trực tiếp.
+        self.rec_win: dict[int, list[tuple[float, float]]] = {}
         self.connected = False
         self.stats = {"packets": 0, "samples": 0, "errors": 0}
         self.tasks: list[asyncio.Task] = []
@@ -132,6 +135,9 @@ class Ingest:
                    LEFT JOIN sensors s ON s.id = d.sensor_id
                    LEFT JOIN calib_models m ON m.sensor_id = s.id AND m.active"""
             )
+            recs = await con.fetch(
+                """SELECT sensor_id, t_from, t_to FROM recordings
+                   WHERE t_to IS NULL OR t_to > now() - INTERVAL '2 minutes'""")
         ctx = {}
         for r in rows:
             if r["sensor_id"] is None:
@@ -151,6 +157,11 @@ class Ingest:
                                     r["mix"], r["moisture_pct"])
             ctx[r["id"]] = DeviceCtx(r["sensor_id"], r["rr_ohm"], r["electrode_area_mm2"],
                                      r["electrode_gap_mm"], model, hyb, r["reference_sensor_id"], t_ins)
+        win: dict[int, list] = {}
+        for r in recs:
+            win.setdefault(r["sensor_id"], []).append(
+                (r["t_from"].timestamp() * 1000, r["t_to"].timestamp() * 1000 if r["t_to"] else float("inf")))
+        self.rec_win = win
         self.ctx = ctx
         self.ctx_time = time.monotonic()
 
@@ -243,12 +254,14 @@ class Ingest:
         times_ms = t0 + dt * np.arange(n)
         buf = self.live.setdefault(ctx.sensor_id, deque(maxlen=config.LIVE_BUFFER_S * 100))
         temp_f, rh_f = _f(temp), _f(rh)
+        win = self.rec_win.get(ctx.sensor_id)
         for i in range(n):
             ts = datetime.fromtimestamp(times_ms[i] / 1000, tz=timezone.utc)
             # bảng samples chỉ giữ tín hiệu điện; nhiệt độ/độ ẩm đi bảng env_samples (xem _env_add)
             rec = (ts, ctx.sensor_id, _f(us[i]), _f(up[i]), _f(rs[i]), _f(rho[i]), _f(stress[i]), None, None,
                    _f(lo[i]), _f(hi[i]))
-            self.pending.append(rec)
+            if win and any(a <= times_ms[i] <= b for a, b in win):   # chỉ lưu khi đang ghi
+                self.pending.append(rec)
             buf.append((times_ms[i], *rec[2:7], temp_f, rh_f, *rec[9:]))
         self.stats["samples"] += n
         self._env_add(ctx.sensor_id, device_id, temp_f, rh_f)
