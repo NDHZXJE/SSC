@@ -188,7 +188,9 @@ def _time_values(col: list[str], unit: str, tz_h: float):
     if sum(v is not None for v in nums) >= 0.9 * len(nums):
         k = TIME_UNITS.get(unit, 1.0)
         return np.array([np.nan if v is None else v * k for v in nums]), "elapsed"
-    ts = pd.to_datetime(pd.Series(col).str.replace(",", ".", regex=False), errors="coerce", dayfirst=True)
+    ser = pd.Series(col).astype(str).str.strip().str.replace(",", ".", regex=False)
+    iso = ser.str.match(r"^\d{4}[-/.]").mean() > 0.5          # 2026-12-08 ...: năm trước, không đảo ngày/tháng
+    ts = pd.to_datetime(ser, errors="coerce", dayfirst=not iso, format="mixed")
     if ts.isna().mean() > 0.1:
         raise HTTPException(400, "Cột thời gian không đọc được (cần số giây hoặc ngày giờ)")
     if ts.dt.tz is None:
@@ -365,6 +367,12 @@ async def align(rid: int, _=Depends(admin_user)):
         raise HTTPException(400, "Chưa import file lực")
     tf, p, r = fr
     f = p if np.isfinite(p).sum() >= np.isfinite(r).sum() else r
+    pk = await _peak_offset(ts, us, rho, tf, f)
+    if pk:
+        off, n_pk, spread = pk
+        async with db.pool.acquire() as con:
+            await con.execute("UPDATE calib_runs SET offset_s = $2 WHERE id = $1", rid, off)
+        return {"offset_s": off, "method": "peaks", "n_peaks": n_pk, "spread_s": spread, "corr": None}
     tg, us_g, rho_g = _grid(ts, us, rho, 0.5)
     sig, _k = _main_signal(us_g, rho_g)
     span = (ts[-1] - ts[0]) + (tf[-1] - tf[0])
@@ -379,7 +387,124 @@ async def align(rid: int, _=Depends(admin_user)):
     off = float(lag2 if c2 >= c1 else lag1)
     async with db.pool.acquire() as con:
         await con.execute("UPDATE calib_runs SET offset_s = $2 WHERE id = $1", rid, off)
-    return {"offset_s": off, "corr": max(c1, c2)}
+    return {"offset_s": off, "method": "corr", "corr": max(c1, c2)}
+
+
+# ------------------------------------------------------------------ nén tĩnh: tìm đỉnh tải
+def find_peaks(x, dt, prom_frac=0.15, min_gap_s=3.0):
+    """Đỉnh của chuỗi x (đỉnh nhọn hoặc đỉnh phẳng khi giữ tải). Trả list dict(i, i0, i1, value, prom):
+    i0..i1 là vùng đỉnh (|x − đỉnh| < 3% biên độ), i là tâm vùng đỉnh."""
+    x = np.asarray(x, float)
+    ok = np.isfinite(x)
+    if ok.sum() < 10:
+        return []
+    x = np.where(ok, x, np.interp(np.arange(len(x)), np.flatnonzero(ok), x[ok]))
+    xs = _moving_median(x, max(int(0.5 / dt) | 1, 3))
+    rng = float(np.ptp(xs))
+    if rng <= 0:
+        return []
+    gap = max(int(min_gap_s / dt), 1)
+    n = len(xs)
+    out, i = [], 0
+    while i < n:
+        lo, hi = max(0, i - gap), min(n, i + gap + 1)
+        if xs[i] >= xs[lo:hi].max() and (i == 0 or xs[i] > xs[i - 1]):
+            v = xs[i]
+            # độ nổi: so với đáy thấp nhất hai bên cho tới điểm cao hơn
+            left = xs[:i][::-1]
+            k = np.flatnonzero(left > v)
+            lb = left[:k[0]].min() if len(k) else (left.min() if len(left) else v)
+            right = xs[i + 1:]
+            k = np.flatnonzero(right > v)
+            rb = right[:k[0]].min() if len(k) else (right.min() if len(right) else v)
+            prom = v - max(lb, rb)
+            if prom >= prom_frac * rng:
+                tol = 0.01 * rng
+                i0 = i
+                while i0 > 0 and abs(xs[i0 - 1] - v) <= tol:
+                    i0 -= 1
+                i1 = i
+                while i1 < n - 1 and abs(xs[i1 + 1] - v) <= tol:
+                    i1 += 1
+                if out and i0 <= out[-1]["i1"]:          # cùng một đỉnh phẳng
+                    i = i1 + 1
+                    continue
+                flat = (i1 - i0) * dt >= 2.0             # đỉnh phẳng (giữ tải): lấy trung bình; đỉnh nhọn: lấy cực đại
+                val = float(np.mean(x[i0:i1 + 1])) if flat else float(xs[i0:i1 + 1].max())
+                out.append({"i": (i0 + i1) // 2, "i0": i0, "i1": i1, "value": val, "prom": float(prom), "flat": flat})
+                i = i1 + 1
+                continue
+        i += 1
+    return out
+
+
+def signal_peaks(sig, dt, n_force):
+    """Đỉnh tín hiệu: ρ giảm khi nén (K < 0) nhưng vẫn thử cả hai chiều, chọn chiều có số đỉnh gần số đỉnh lực nhất."""
+    base = np.nanmedian(sig)
+    best = None
+    for sign in (-1, 1):
+        pk = find_peaks(sign * (sig - base), dt)
+        score = (abs(len(pk) - n_force), -sum(q["prom"] for q in pk))
+        if best is None or score < best[0]:
+            best = (score, sign, pk)
+    return best[1], best[2]
+
+
+def pair_peaks(ts_sig, sig_pk, tf_force, f_pk):
+    """Ghép đỉnh tín hiệu với đỉnh lực. Cùng số đỉnh: ghép theo thứ tự; khác: ghép gần nhất theo thời gian."""
+    a = [ts_sig[q["i"]] for q in sig_pk]
+    b = [tf_force[q["i"]] for q in f_pk]
+    if len(a) == len(b):
+        return list(zip(range(len(a)), range(len(b))))
+    if not a or not b:
+        return []
+    spacing = np.median(np.diff(b)) if len(b) > 1 else 30.0
+    tol = max(5.0, 0.4 * spacing)
+    pairs, used = [], set()
+    for j, tb in enumerate(b):
+        d = [abs(ta - tb) if k not in used else np.inf for k, ta in enumerate(a)]
+        k = int(np.argmin(d))
+        if d[k] <= tol:
+            pairs.append((k, j))
+            used.add(k)
+    return pairs
+
+
+def cycle_hysteresis(f, drho, i_peak, i_start, i_end):
+    """Độ trễ một chu kỳ: chênh Δρ lớn nhất giữa nhánh gia tải và dỡ tải tại cùng lực (10–90% đỉnh), % |Δρ đỉnh|."""
+    up = slice(i_start, i_peak + 1)
+    dn = slice(i_peak, i_end + 1)
+    fu, ru, fd, rd = f[up], drho[up], f[dn], drho[dn]
+    mu, md = np.isfinite(fu) & np.isfinite(ru), np.isfinite(fd) & np.isfinite(rd)
+    if mu.sum() < 5 or md.sum() < 5:
+        return None
+    fp = np.nanmax(f[up])
+    grid = np.linspace(0.1 * fp, 0.9 * fp, 20)
+    ou, od = np.argsort(fu[mu]), np.argsort(fd[md])
+    a = np.interp(grid, fu[mu][ou], ru[mu][ou], left=np.nan, right=np.nan)
+    b = np.interp(grid, fd[md][od], rd[md][od], left=np.nan, right=np.nan)
+    m = np.isfinite(a) & np.isfinite(b)
+    peak = abs(drho[i_peak]) if np.isfinite(drho[i_peak]) else np.nanmax(np.abs(ru))
+    if m.sum() < 3 or not peak:
+        return None
+    return 100 * float(np.max(np.abs(a[m] - b[m]))) / float(peak)
+
+
+async def _peak_offset(ts, us, rho, tf, f):
+    """Offset từ cặp đỉnh (cùng số đỉnh): trung vị độ lệch thời gian đỉnh tín hiệu − đỉnh lực. None nếu không ghép được."""
+    dt = 0.1
+    tg, us_g, rho_g = _grid(ts, us, rho, dt)
+    sig, _k = _main_signal(us_g, rho_g)
+    t_f = np.arange(tf[0], tf[-1] + dt, dt)
+    f_g = _interp(t_f, tf, f)
+    fpk = find_peaks(f_g, dt)
+    if not fpk:
+        return None
+    _s, spk = signal_peaks(sig, dt, len(fpk))
+    if len(spk) != len(fpk):
+        return None
+    d = [tg[a["i"]] - t_f[b["i"]] for a, b in zip(spk, fpk)]
+    return float(np.median(d)), len(fpk), float(np.ptp(d)) if len(d) > 1 else 0.0
 
 
 # ------------------------------------------------------------------ nén tĩnh: tìm bậc giữ tải
@@ -420,6 +545,7 @@ def find_holds(tg, f, min_hold_s=5.0, dt=0.1, rate_frac=0.01, band_frac=0.02):
 
 class StaticIn(BaseModel):
     source: str = Field("press", pattern="^(press|ref)$")
+    method: str = Field("peak", pattern="^(peak|hold)$")   # peak: tự tìm đỉnh tải; hold: các bậc giữ tải
     min_hold_s: float = Field(5.0, ge=1, le=600)
 
 
@@ -446,6 +572,8 @@ async def static_steps(rid: int, body: StaticIn, _=Depends(admin_user)):
     if not np.isfinite(rho_g).any():
         raise HTTPException(400, "Cục chưa có ρ (khai báo khoảng cách điện cực và diện tích ở trang cục)")
     area = _area(run)
+    if body.method == "peak":
+        return await _peak_steps(rid, run, tg, rho_g, press_g, ref_g, f, area, temp, body)
 
     holds = find_holds(tg, f, body.min_hold_s, dt)
     mode = "plateau"
@@ -483,7 +611,7 @@ async def static_steps(rid: int, body: StaticIn, _=Depends(admin_user)):
 
     async with db.pool.acquire() as con:
         async with con.transaction():
-            await con.execute("DELETE FROM calib_steps WHERE run_id = $1 AND source IN ('plateau', 'ramp')", rid)
+            await con.execute("DELETE FROM calib_steps WHERE run_id = $1 AND source IN ('plateau', 'ramp', 'peak')", rid)
             for s in steps:
                 await con.execute(
                     """INSERT INTO calib_steps (run_id, load_kn, stress_mpa, rho, rho_std, temp, n_samples, t_from, t_to,
@@ -494,6 +622,75 @@ async def static_steps(rid: int, body: StaticIn, _=Depends(admin_user)):
             params["static"] = {"source": body.source, "min_hold_s": body.min_hold_s, "mode": mode}
             await con.execute("UPDATE calib_runs SET params = $2::jsonb WHERE id = $1", rid, json.dumps(params))
     return {"mode": mode, "n_steps": len(steps), "hysteresis": hysteresis(steps),
+            "loadcell": compare_forces(press_g, ref_g)}
+
+
+async def _peak_steps(rid, run, tg, rho_g, press_g, ref_g, f, area, temp, body):
+    """Tự tìm đỉnh tải trên đường lực và đỉnh Δρ trên tín hiệu, ghép từng cặp và gán lực đỉnh cho đỉnh tín hiệu.
+    Thêm một bậc 0 kN (ρ lúc không tải). Mỗi đỉnh có độ trễ chu kỳ và lệch máy nén − load cell."""
+    dt = float(tg[1] - tg[0]) if len(tg) > 1 else 0.1
+    fpk = find_peaks(f, dt)
+    if not fpk:
+        raise HTTPException(409, "Không tìm thấy đỉnh tải trong đường lực đã căn")
+    base_mask = np.isfinite(f) & (f < 0.02 * np.nanmax(f)) & np.isfinite(rho_g)
+    rho0 = float(np.nanmedian(rho_g[base_mask])) if base_mask.sum() >= 5 else float(np.nanmedian(rho_g[: max(5, int(5 / dt))]))
+    sign, spk = signal_peaks(rho_g, dt, len(fpk))
+    pairs = pair_peaks(tg, spk, tg, fpk)
+    if not pairs:
+        raise HTTPException(409, "Không ghép được đỉnh tín hiệu với đỉnh lực. Kiểm tra căn thời gian")
+    drho = rho_g - rho0
+    peaks, steps = [], []
+    zero_idx = np.flatnonzero(base_mask)
+    if len(zero_idx) >= 5:
+        steps.append(dict(load_kn=0.0, stress_mpa=0.0, rho=rho0, rho_std=float(np.nanstd(rho_g[zero_idx])),
+                          n=int(len(zero_idx)), branch="up", t_from=tg[zero_idx[0]], t_to=tg[zero_idx[-1]]))
+    for k, j in pairs:
+        qf, qs = fpk[j], spk[k]
+        fi = slice(qf["i0"], qf["i1"] + 1)
+        half = max((qf["i1"] - qf["i0"]) // 2, int(0.25 / dt))
+        si = slice(max(0, qs["i"] - half), min(len(rho_g), qs["i"] + half + 1))
+        f_val = qf["value"]
+        rr = rho_g[si]
+        if qf["flat"]:
+            pv, rv = float(np.nanmean(press_g[fi])), float(np.nanmean(ref_g[fi]))
+        else:                                   # đỉnh nhọn: giá trị lớn nhất của mỗi nguồn quanh đỉnh
+            w = slice(max(0, qf["i"] - int(1 / dt)), qf["i"] + int(1 / dt) + 1)
+            pv = float(np.nanmax(press_g[w])) if np.isfinite(press_g[w]).any() else np.nan
+            rv = float(np.nanmax(ref_g[w])) if np.isfinite(ref_g[w]).any() else np.nan
+        # chu kỳ: từ đáy lực trước đỉnh tới đáy lực sau đỉnh
+        prev_end = fpk[j - 1]["i1"] if j > 0 else 0
+        next_start = fpk[j + 1]["i0"] if j + 1 < len(fpk) else len(f) - 1
+        i_s = prev_end + int(np.nanargmin(f[prev_end:qf["i"] + 1]))
+        i_e = qf["i"] + int(np.nanargmin(f[qf["i"]:next_start + 1]))
+        hy = cycle_hysteresis(f, drho, qs["i"], i_s, i_e)
+        peaks.append({"t": float(tg[qs["i"]]), "dt_s": float(tg[qs["i"]] - tg[qf["i"]]),
+                      "force_kn": f_val, "stress_mpa": f_val * 1000.0 / area,
+                      "press_kn": _f(pv), "ref_kn": _f(rv),
+                      "diff_kn": _f(rv - pv), "diff_pct": _f(100 * (rv - pv) / pv) if pv else None,
+                      "rho": float(np.nanmean(rr)), "drho": float(np.nanmean(rr) - rho0), "hyst_pct": hy})
+        steps.append(dict(load_kn=f_val, stress_mpa=f_val * 1000.0 / area, rho=float(np.nanmean(rr)),
+                          rho_std=float(np.nanstd(rr)), n=int(np.isfinite(rr).sum()), branch="up",
+                          t_from=tg[si.start], t_to=tg[si.stop - 1]))
+    if len(steps) < 2:
+        raise HTTPException(409, "Cần ít nhất một đỉnh và một đoạn không tải để khớp")
+    async with db.pool.acquire() as con:
+        async with con.transaction():
+            await con.execute("DELETE FROM calib_steps WHERE run_id = $1 AND source IN ('plateau', 'ramp', 'peak')", rid)
+            for s in steps:
+                await con.execute(
+                    """INSERT INTO calib_steps (run_id, load_kn, stress_mpa, rho, rho_std, temp, n_samples, t_from, t_to,
+                                                branch, source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'peak')""",
+                    rid, s["load_kn"], s["stress_mpa"], s["rho"], s["rho_std"], _f(temp), s["n"],
+                    datetime.fromtimestamp(float(s["t_from"]), tz=timezone.utc),
+                    datetime.fromtimestamp(float(s["t_to"]), tz=timezone.utc), s["branch"])
+            params = _params(run["params"])
+            params["static"] = {"source": body.source, "method": "peak", "mode": "peak", "peaks": peaks,
+                                "rho0": rho0, "unmatched_force": len(fpk) - len(pairs), "unmatched_signal": len(spk) - len(pairs)}
+            await con.execute("UPDATE calib_runs SET params = $2::jsonb WHERE id = $1", rid, json.dumps(params))
+    hys = [q["hyst_pct"] for q in peaks if q["hyst_pct"] is not None]
+    return {"mode": "peak", "n_steps": len(steps), "peaks": peaks, "rho0": rho0,
+            "unmatched_force": len(fpk) - len(pairs), "unmatched_signal": len(spk) - len(pairs),
+            "hysteresis": {"pct": max(hys), "max_drho": None} if hys else None,
             "loadcell": compare_forces(press_g, ref_g)}
 
 
@@ -538,8 +735,13 @@ async def static_summary(rid: int, _=Depends(current_user)):
     if fr and run["recording_id"]:
         tf, p, r = fr
         lc = compare_forces(p, r)
-    return {"hysteresis": hysteresis([dict(s) for s in steps]), "loadcell": lc,
-            "force_file": _params(run["params"]).get("force_file")}
+    st = _params(run["params"]).get("static") or {}
+    hy = hysteresis([dict(s) for s in steps])
+    if st.get("method") == "peak":
+        h = [q["hyst_pct"] for q in st.get("peaks", []) if q.get("hyst_pct") is not None]
+        hy = {"pct": max(h), "max_drho": None} if h else None
+    return {"hysteresis": hy, "loadcell": lc, "force_file": _params(run["params"]).get("force_file"),
+            "peaks": st.get("peaks"), "unmatched_force": st.get("unmatched_force"), "unmatched_signal": st.get("unmatched_signal")}
 
 
 # ------------------------------------------------------------------ va đập

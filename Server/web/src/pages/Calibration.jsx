@@ -183,7 +183,7 @@ function StepsTable({ steps, onDelete }) {
 function StaticRun({ run, sensor, act, busy, reload, setMsg }) {
   const [s, setS] = useState(null)
   const [off, setOff] = useState(run.offset_s || 0)
-  const [opt, setOpt] = useState({ source: 'press', min_hold_s: 5 })
+  const [opt, setOpt] = useState({ source: 'press', method: 'peak', min_hold_s: 5 })
   const [sum, setSum] = useState(null)
   const rec = run.recording
   const recDone = rec && rec.t_to
@@ -196,14 +196,18 @@ function StaticRun({ run, sensor, act, busy, reload, setMsg }) {
   const auto = () => act(async () => {
     const r = await api(`/calib/runs/${run.id}/align`, { method: 'POST' })
     await reload(); await loadSeries()
-    setMsg(tr('Đã căn thời gian: lệch {s} s (độ khớp {c})', { s: fmt(r.offset_s, 2), c: fmt(r.corr, 3) }))
+    setMsg(r.method === 'peaks'
+      ? tr('Đã căn thời gian theo {n} đỉnh tải: lệch {s} s', { n: r.n_peaks, s: fmt(r.offset_s, 2) })
+      : tr('Đã căn thời gian: lệch {s} s (độ khớp {c})', { s: fmt(r.offset_s, 2), c: fmt(r.corr, 3) }))
   })
   const findSteps = () => act(async () => {
-    const r = await api(`/calib/runs/${run.id}/static-steps`, { method: 'POST', body: { source: opt.source, min_hold_s: Number(opt.min_hold_s) } })
+    const r = await api(`/calib/runs/${run.id}/static-steps`, { method: 'POST', body: { source: opt.source, method: opt.method, min_hold_s: Number(opt.min_hold_s) } })
     await reload(); await loadSum()
-    setMsg(r.mode === 'plateau'
-      ? tr('Tìm được {n} bậc giữ tải.', { n: r.n_steps })
-      : tr('Không thấy đoạn giữ tải nên chia đường gia tải liên tục thành {n} khoảng lực.', { n: r.n_steps }))
+    setMsg(r.mode === 'peak'
+      ? tr('Tìm được {n} đỉnh tải và đã gán lực cho từng đỉnh tín hiệu.', { n: r.peaks.length })
+      : r.mode === 'plateau'
+        ? tr('Tìm được {n} bậc giữ tải.', { n: r.n_steps })
+        : tr('Không thấy đoạn giữ tải nên chia đường gia tải liên tục thành {n} khoảng lực.', { n: r.n_steps }))
   })
   const delStep = id => act(async () => { await api(`/calib/steps/${id}`, { method: 'DELETE' }); await reload() })
   const lc = sum?.loadcell, hy = sum?.hysteresis
@@ -239,14 +243,30 @@ function StaticRun({ run, sensor, act, busy, reload, setMsg }) {
         <label>{tr('Lấy lực từ')}<select value={opt.source} onChange={e => setOpt({ ...opt, source: e.target.value })}>
           <option value="press">{tr('Máy nén')}</option>
           <option value="ref" disabled={!ff.has_ref}>{tr('Load cell đối chiếu')}</option></select></label>
-        <label>{tr('Giữ tải tối thiểu (giây)')}<input type="number" min="1" step="1" value={opt.min_hold_s} onChange={e => setOpt({ ...opt, min_hold_s: e.target.value })} style={{ width: 90 }} /></label>
-        <button onClick={findSteps} disabled={busy}>{tr('Tìm bậc tải')}</button>
+        <label>{tr('Cách lấy điểm')}<select value={opt.method} onChange={e => setOpt({ ...opt, method: e.target.value })}>
+          <option value="peak">{tr('Tự tìm đỉnh tải')}</option>
+          <option value="hold">{tr('Các bậc giữ tải')}</option></select></label>
+        {opt.method === 'hold' && <label>{tr('Giữ tải tối thiểu (giây)')}<input type="number" min="1" step="1" value={opt.min_hold_s} onChange={e => setOpt({ ...opt, min_hold_s: e.target.value })} style={{ width: 90 }} /></label>}
+        <button onClick={findSteps} disabled={busy}>{opt.method === 'peak' ? tr('Tìm đỉnh và gán lực') : tr('Tìm bậc tải')}</button>
       </div>
       {(lc || hy) && <div className="kv" style={{ marginTop: 8 }}>
         {lc && <div>{tr('Máy nén so với load cell')}: {tr('lệch lớn nhất')} <strong>{fmt(lc.max_diff_kn, 2)} kN</strong> ({fmt(lc.pct, 1)}%) ·
           {' '}{tr('hệ số')} {fmt(lc.gain, 4)} · {tr('bù')} {fmt(lc.offset_kn, 2)} kN · R² {fmt(lc.r2, 4)}</div>}
-        {hy && <div>{tr('Độ trễ gia tải / dỡ tải')}: <strong>{fmt(hy.pct, 1)}%</strong> {tr('biên độ Δρ')} ({fmt(hy.max_drho, 4)} Ω·m)</div>}
+        {hy && <div>{tr('Độ trễ gia tải / dỡ tải')}: <strong>{fmt(hy.pct, 1)}%</strong> {tr('biên độ Δρ')}{hy.max_drho != null && ` (${fmt(hy.max_drho, 4)} Ω·m)`}</div>}
       </div>}
+      {sum?.peaks?.length > 0 && <>
+        <table className="small" style={{ marginTop: 10 }}>
+          <thead><tr><th>{tr('Đỉnh')}</th><th>{tr('Thời điểm')}</th><th>{tr('Lực gán (kN)')}</th><th>{tr('σ (MPa)')}</th><th>Δρ (Ω·m)</th>
+            <th>{tr('Máy nén (kN)')}</th><th>{tr('Load cell (kN)')}</th><th>{tr('Lệch load cell')}</th><th>{tr('Độ trễ chu kỳ')}</th><th>{tr('Lệch đỉnh (s)')}</th></tr></thead>
+          <tbody>{sum.peaks.map((q, i) => <tr key={i}>
+            <td>{i + 1}</td><td>{new Date(q.t * 1000).toLocaleTimeString(locale())}</td><td><strong>{fmt(q.force_kn, 2)}</strong></td>
+            <td>{fmt(q.stress_mpa, 3)}</td><td>{fmt(q.drho, 4)}</td><td>{fmt(q.press_kn, 2)}</td><td>{fmt(q.ref_kn, 2)}</td>
+            <td>{q.diff_kn != null ? `${fmt(q.diff_kn, 2)} kN (${fmt(q.diff_pct, 1)}%)` : '–'}</td>
+            <td>{q.hyst_pct != null ? fmt(q.hyst_pct, 1) + '%' : '–'}</td><td>{fmt(q.dt_s, 1)}</td>
+          </tr>)}</tbody>
+        </table>
+        {(sum.unmatched_force > 0 || sum.unmatched_signal > 0) && <p className="error">{tr('Có {f} đỉnh lực và {s} đỉnh tín hiệu không ghép được. Kiểm tra căn thời gian.', { f: sum.unmatched_force, s: sum.unmatched_signal })}</p>}
+      </>}
     </>}
     <div className="row" style={{ alignItems: 'flex-start', marginTop: 12 }}>
       <StepsTable steps={run.steps} onDelete={delStep} />
