@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db
 from .auth import admin_user, current_user, ensure_admin, hash_password, make_token, verify_password
-from . import ai_api, library, mqtt_ws, ota, recordings
+from . import ai_api, calib2, library, mqtt_ws, ota, recordings
 from .ingest import ingest
 from .model import fit_linear, k_from_rho0, rho0_to_ref
 
@@ -491,6 +491,9 @@ async def export(sid: int, start: datetime, end: datetime,
 class RunIn(BaseModel):
     sensor_id: int
     note: str = ""
+    kind: str = Field("step", pattern="^(step|static|impact)$")   # xem calib2.py
+    area_mm2: float | None = Field(None, gt=0)
+    params: dict = {}
 
 
 class StepIn(BaseModel):
@@ -502,8 +505,9 @@ class StepIn(BaseModel):
 async def create_run(body: RunIn, user=Depends(admin_user)):
     async with db.pool.acquire() as con:
         r = await con.fetchrow(
-            "INSERT INTO calib_runs (sensor_id, note, created_by) VALUES ($1, $2, $3) RETURNING *",
-            body.sensor_id, body.note, user["u"])
+            """INSERT INTO calib_runs (sensor_id, note, created_by, kind, area_mm2, params)
+               VALUES ($1, $2, $3, $4, $5, $6::jsonb) RETURNING *""",
+            body.sensor_id, body.note, user["u"], body.kind, body.area_mm2, json.dumps(body.params))
     return _row(r)
 
 
@@ -523,9 +527,11 @@ async def get_run(rid: int, _=Depends(current_user)):
         r = await con.fetchrow("SELECT * FROM calib_runs WHERE id = $1", rid)
         if not r:
             raise HTTPException(404, "Không tìm thấy lần hiệu chuẩn")
-        steps = await con.fetch("SELECT * FROM calib_steps WHERE run_id = $1 ORDER BY id", rid)
+        steps = await con.fetch("SELECT * FROM calib_steps WHERE run_id = $1 ORDER BY t_from, id", rid)
         models = await con.fetch("SELECT * FROM calib_models WHERE run_id = $1 ORDER BY id DESC", rid)
-    return {**_row(r), "steps": [_row(s) for s in steps], "models": [_row(m) for m in models]}
+        rec = await con.fetchrow("SELECT id, rate_sps, t_from, t_to FROM recordings WHERE id = $1", r["recording_id"]) \
+            if r["recording_id"] else None
+    return {**_row(r), "recording": _row(rec) if rec else None, "steps": [_row(s) for s in steps], "models": [_row(m) for m in models]}
 
 
 @app.post("/api/calib/runs/{rid}/steps")
@@ -541,7 +547,7 @@ async def add_step(rid: int, body: StepIn, _=Depends(admin_user)):
         raise HTTPException(409, "Chưa có tín hiệu trực tiếp từ cục này (thiết bị offline hoặc chưa gán cục)")
     arr = np.array([x[1:] for x in win], dtype=float)
     rho = arr[:, 3]
-    stress = body.load_kn * 1000.0 / run["load_area_mm2"]  # N/mm² = MPa
+    stress = body.load_kn * 1000.0 / (run["area_mm2"] or run["load_area_mm2"])  # N/mm² = MPa
     vals = dict(
         rho=float(np.nanmean(rho)), rho_std=float(np.nanstd(rho)), rs=float(np.nanmean(arr[:, 2])),
         temp=_nanmean(arr[:, 5]), rh=_nanmean(arr[:, 6]),
@@ -550,8 +556,8 @@ async def add_step(rid: int, body: StepIn, _=Depends(admin_user)):
     t_to = datetime.fromtimestamp(win[-1][0] / 1000, tz=timezone.utc)
     async with db.pool.acquire() as con:
         r = await con.fetchrow(
-            """INSERT INTO calib_steps (run_id, load_kn, stress_mpa, rho, rho_std, rs, temp, rh, n_samples, t_from, t_to)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *""",
+            """INSERT INTO calib_steps (run_id, load_kn, stress_mpa, rho, rho_std, rs, temp, rh, n_samples, t_from, t_to, source)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'manual') RETURNING *""",
             rid, body.load_kn, stress, vals["rho"], vals["rho_std"], vals["rs"], vals["temp"], vals["rh"],
             len(win), t_from, t_to)
     return _row(r)
@@ -647,6 +653,7 @@ def _nanmean(a):
 app.include_router(ota.router)      # nạp firmware OTA: /api/firmware, /api/ota/<token>
 app.include_router(ai_api.router)   # mô hình AI lai: /api/ai/*, /api/sensors/{id}/models/hybrid, ...
 app.include_router(library.router)  # quản lý dữ liệu theo cục: /api/library, phiên ghi, thí nghiệm
+app.include_router(calib2.router)      # hiệu chuẩn nén tĩnh (file lực) và va đập
 app.include_router(recordings.router)  # đoạn ghi của dao động ký: /api/sensors/{id}/recordings
 app.include_router(mqtt_ws.router)  # MQTT qua WebSocket: wss://<domain>/mqtt cho node ở mạng bất kỳ
 

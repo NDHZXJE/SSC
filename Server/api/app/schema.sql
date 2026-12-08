@@ -247,3 +247,41 @@ CREATE TABLE IF NOT EXISTS recordings (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS recordings_sensor_time ON recordings (sensor_id, t_from DESC);
+
+-- Hiệu chuẩn theo loại thí nghiệm: 'step' gõ tay từng bậc (cũ), 'static' nén tĩnh trên máy nén có import
+-- file lực (và load cell đối chiếu), 'impact' thả quả nặng. Tín hiệu lấy từ đoạn ghi recording_id.
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'step';
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS area_mm2 DOUBLE PRECISION;          -- diện tích chịu nén của lần này
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS recording_id INTEGER REFERENCES recordings(id) ON DELETE SET NULL;
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS offset_s DOUBLE PRECISION NOT NULL DEFAULT 0;  -- dời file lực (s)
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;    -- m, h, file lực, ...
+ALTER TABLE calib_steps ADD COLUMN IF NOT EXISTS branch TEXT;    -- up | down (gia tải / dỡ tải)
+ALTER TABLE calib_steps ADD COLUMN IF NOT EXISTS source TEXT;    -- manual | plateau | ramp
+
+-- Chuỗi lực import từ máy nén: t = epoch giây theo đồng hồ file (chưa cộng offset_s).
+CREATE TABLE IF NOT EXISTS calib_force (
+    run_id      INTEGER NOT NULL REFERENCES calib_runs(id) ON DELETE CASCADE,
+    t           DOUBLE PRECISION NOT NULL,
+    press_kn    DOUBLE PRECISION,
+    ref_kn      DOUBLE PRECISION     -- load cell đối chiếu
+);
+CREATE INDEX IF NOT EXISTS calib_force_run ON calib_force (run_id, t);
+
+-- Thí nghiệm va đập: mỗi dòng là một lần thả quả nặng, tách tự động từ đoạn ghi.
+CREATE TABLE IF NOT EXISTS calib_impacts (
+    id          SERIAL PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES calib_runs(id) ON DELETE CASCADE,
+    t_peak      TIMESTAMPTZ NOT NULL,
+    mass_kg     DOUBLE PRECISION,
+    height_m    DOUBLE PRECISION,
+    d_us        DOUBLE PRECISION,    -- đỉnh ΔUs (V)
+    d_rho       DOUBLE PRECISION,    -- đỉnh Δρ (Ω·m)
+    rise_ms     DOUBLE PRECISION,
+    recovery_s  DOUBLE PRECISION,    -- thời gian về lại 10% đỉnh
+    area        DOUBLE PRECISION,    -- ∫ΔUs dt (V·s)
+    residual    DOUBLE PRECISION,    -- ΔUs còn lại sau xung (V)
+    peak_force_kn DOUBLE PRECISION,  -- lực đỉnh đo bằng load cell (nhập tay nếu có)
+    rate_sps    INTEGER,
+    note        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS calib_impacts_run ON calib_impacts (run_id, t_peak);
