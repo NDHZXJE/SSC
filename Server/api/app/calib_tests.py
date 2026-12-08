@@ -343,7 +343,11 @@ def parse_force_file(data: bytes, filename: str, unit: str = "auto", scale: floa
             t = td.dt.total_seconds().to_numpy(dtype=float)
             time_of_day = True
         else:
-            dt = pd.to_datetime(tcol.astype(str), errors="coerce", dayfirst=True)
+            # 2026-12-08 ... (ISO: năm trước) hoặc 08/12/2026 (kiểu Việt Nam: ngày trước tháng)
+            if tstr.str.match(r"^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}").mean() > 0.5:
+                dt = pd.to_datetime(tstr.str.replace("/", "-", regex=False), errors="coerce", format="ISO8601")
+            else:
+                dt = pd.to_datetime(tstr, errors="coerce", dayfirst=True, format="mixed")
             if dt.notna().mean() < 0.9:
                 # chỉ có giờ (hh:mm:ss): đổi sang giây trong ngày, coi là thời gian tương đối
                 td = pd.to_timedelta(tcol.astype(str), errors="coerce")
