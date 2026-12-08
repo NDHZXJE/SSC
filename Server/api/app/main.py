@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db
 from .auth import admin_user, current_user, ensure_admin, hash_password, make_token, verify_password
-from . import ai_api, library, mqtt_ws, ota, recordings
+from . import ai_api, calib_tests, library, mqtt_ws, ota, recordings
 from .ingest import ingest
 from .model import fit_linear, k_from_rho0, rho0_to_ref
 
@@ -491,6 +491,8 @@ async def export(sid: int, start: datetime, end: datetime,
 class RunIn(BaseModel):
     sensor_id: int
     note: str = ""
+    kind: str = "manual"        # manual | static (nén tĩnh) | impact (va đập)
+    params: dict = {}
 
 
 class StepIn(BaseModel):
@@ -500,10 +502,13 @@ class StepIn(BaseModel):
 
 @app.post("/api/calib/runs")
 async def create_run(body: RunIn, user=Depends(admin_user)):
+    if body.kind not in ("manual", "static", "impact"):
+        raise HTTPException(400, "Kiểu thí nghiệm không hợp lệ")
     async with db.pool.acquire() as con:
         r = await con.fetchrow(
-            "INSERT INTO calib_runs (sensor_id, note, created_by) VALUES ($1, $2, $3) RETURNING *",
-            body.sensor_id, body.note, user["u"])
+            """INSERT INTO calib_runs (sensor_id, note, created_by, kind, params)
+               VALUES ($1, $2, $3, $4, $5::jsonb) RETURNING *""",
+            body.sensor_id, body.note, user["u"], body.kind, json.dumps(body.params))
     return _row(r)
 
 
@@ -511,7 +516,10 @@ async def create_run(body: RunIn, user=Depends(admin_user)):
 async def list_runs(sensor_id: int, _=Depends(current_user)):
     async with db.pool.acquire() as con:
         rows = await con.fetch(
-            """SELECT r.*, count(s.id) AS n_steps FROM calib_runs r
+            """SELECT r.*, count(s.id) AS n_steps,
+                      (SELECT count(*) FROM calib_drops d WHERE d.run_id = r.id) AS n_drops,
+                      (SELECT count(*) FROM calib_series x WHERE x.run_id = r.id) AS n_series
+               FROM calib_runs r
                LEFT JOIN calib_steps s ON s.run_id = r.id
                WHERE r.sensor_id = $1 GROUP BY r.id ORDER BY r.id DESC""", sensor_id)
     return [_row(r) for r in rows]
@@ -630,6 +638,8 @@ async def approve_model(mid: int, user=Depends(admin_user)):
             m = await con.fetchrow("SELECT * FROM calib_models WHERE id = $1", mid)
             if not m:
                 raise HTTPException(404, "Không tìm thấy mô hình")
+            if m["kind"] == "impact":
+                raise HTTPException(400, "Mô hình va đập chỉ để tham khảo, không dùng để tính ứng suất")
             await con.execute("UPDATE calib_models SET active = false WHERE sensor_id = $1", m["sensor_id"])
             await con.execute(
                 "UPDATE calib_models SET active = true, approved_by = $2, approved_at = now() WHERE id = $1",
@@ -647,6 +657,7 @@ def _nanmean(a):
 app.include_router(ota.router)      # nạp firmware OTA: /api/firmware, /api/ota/<token>
 app.include_router(ai_api.router)   # mô hình AI lai: /api/ai/*, /api/sensors/{id}/models/hybrid, ...
 app.include_router(library.router)  # quản lý dữ liệu theo cục: /api/library, phiên ghi, thí nghiệm
+app.include_router(calib_tests.router)  # hiệu chuẩn nén tĩnh (file lực máy nén + load cell) và va đập
 app.include_router(recordings.router)  # đoạn ghi của dao động ký: /api/sensors/{id}/recordings
 app.include_router(mqtt_ws.router)  # MQTT qua WebSocket: wss://<domain>/mqtt cho node ở mạng bất kỳ
 

@@ -247,3 +247,41 @@ CREATE TABLE IF NOT EXISTS recordings (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS recordings_sensor_time ON recordings (sensor_id, t_from DESC);
+
+-- ---------------------------------------------------------------- hiệu chuẩn theo kiểu thí nghiệm (calib_tests.py)
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'manual';   -- manual | static | impact
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb;  -- máy nén, load cell, khối lượng quả nặng...
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS recording_id INTEGER REFERENCES recordings(id) ON DELETE SET NULL;
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS t_from TIMESTAMPTZ;   -- đầu đoạn tín hiệu của lần thí nghiệm
+ALTER TABLE calib_runs ADD COLUMN IF NOT EXISTS t_to TIMESTAMPTZ;
+
+-- Chuỗi lực nhập từ file: máy nén (press) hoặc load cell đối chiếu (loadcell). Thời điểm thật = t + offset_s.
+CREATE TABLE IF NOT EXISTS calib_series (
+    id          SERIAL PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES calib_runs(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL,                  -- press | loadcell
+    filename    TEXT NOT NULL DEFAULT '',
+    unit        TEXT NOT NULL DEFAULT 'kn',
+    scale       DOUBLE PRECISION NOT NULL DEFAULT 1,
+    absolute    BOOLEAN NOT NULL DEFAULT false, -- file có giờ thật (t là giây epoch)
+    t           DOUBLE PRECISION[] NOT NULL,    -- giây (epoch hoặc tính từ đầu file)
+    force_kn    DOUBLE PRECISION[] NOT NULL,
+    offset_s    DOUBLE PRECISION,               -- NULL = chưa căn
+    align       TEXT NOT NULL DEFAULT 'none',   -- none | absolute | auto | manual
+    corr        DOUBLE PRECISION,               -- hệ số tương quan khi căn tự động
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (run_id, source)
+);
+
+-- Mỗi lần thả quả nặng (thí nghiệm va đập)
+CREATE TABLE IF NOT EXISTS calib_drops (
+    id          SERIAL PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES calib_runs(id) ON DELETE CASCADE,
+    mass_kg     DOUBLE PRECISION NOT NULL,
+    height_m    DOUBLE PRECISION NOT NULL,
+    t_mark      TIMESTAMPTZ NOT NULL,           -- lúc bấm "Thả"
+    note        TEXT NOT NULL DEFAULT '',
+    metrics     JSONB,                          -- đỉnh Δρ, độ lệch còn lại, hồi phục... (tính khi đủ dữ liệu)
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS calib_drops_run ON calib_drops (run_id, t_mark);

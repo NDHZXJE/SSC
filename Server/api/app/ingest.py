@@ -65,6 +65,7 @@ class Ingest:
         # Đoạn ghi đang mở (hoặc vừa dừng < 2 phút) theo cục: [(từ ms, đến ms)]. Chỉ mẫu nằm trong
         # các khoảng này mới ghi vào bảng samples; ngoài đoạn ghi chỉ có trong bộ đệm trực tiếp.
         self.rec_win: dict[int, list[tuple[float, float]]] = {}
+        self.no_despike: set[int] = set()   # cục đang ghi thí nghiệm va đập: bỏ lọc gai
         self.connected = False
         self.stats = {"packets": 0, "samples": 0, "errors": 0, "despiked": 0}
         self.tasks: list[asyncio.Task] = []
@@ -140,6 +141,10 @@ class Ingest:
             recs = await con.fetch(
                 """SELECT sensor_id, t_from, t_to FROM recordings
                    WHERE t_to IS NULL OR t_to > now() - INTERVAL '2 minutes'""")
+            # đang ghi thí nghiệm va đập: không lọc gai (xung va đập chỉ dài vài mẫu)
+            raw = await con.fetch(
+                """SELECT r.sensor_id FROM calib_runs r JOIN recordings rec ON rec.id = r.recording_id
+                   WHERE r.kind = 'impact' AND rec.t_to IS NULL""")
         ctx = {}
         for r in rows:
             if r["sensor_id"] is None:
@@ -164,6 +169,7 @@ class Ingest:
             win.setdefault(r["sensor_id"], []).append(
                 (r["t_from"].timestamp() * 1000, r["t_to"].timestamp() * 1000 if r["t_to"] else float("inf")))
         self.rec_win = win
+        self.no_despike = {r["sensor_id"] for r in raw}
         self.ctx = ctx
         self.ctx_time = time.monotonic()
 
@@ -225,7 +231,10 @@ class Ingest:
         self.stats["packets"] += 1
         if ctx is None:
             return  # chưa gán cục: chỉ cập nhật trạng thái online
-        us, n_fix = self.despiker.apply(ctx.sensor_id, np.asarray(d["us"], dtype=float))
+        us = np.asarray(d["us"], dtype=float)
+        n_fix = 0
+        if ctx.sensor_id not in self.no_despike:
+            us, n_fix = self.despiker.apply(ctx.sensor_id, us)
         self.stats["despiked"] += n_fix
         n = len(us)
         up = d.get("up")
