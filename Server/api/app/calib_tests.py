@@ -380,7 +380,7 @@ def parse_force_file(data: bytes, filename: str, unit: str = "auto", scale: floa
         warn = "Đơn vị là điện áp: nhập hệ số đổi (kN/V) của load cell để có lực đúng"
     else:
         warn = ""
-    return {"t": t, "f": f_kn, "absolute": absolute, "time_of_day": time_of_day, "time_col": cols[ti] if ti is not None else None,
+    return {"t": t, "f": f_kn, "absolute": bool(absolute), "time_of_day": bool(time_of_day), "time_col": cols[ti] if ti is not None else None,
             "force_col": cols[fi], "unit": u, "columns": cols, "rows": int(t.size), "warning": warn}
 
 
@@ -438,24 +438,37 @@ async def delete_series(rid: int, source: str, _=Depends(admin_user)):
 
 
 # ================================================================= căn thời gian
-def best_lag(a: np.ndarray, b: np.ndarray) -> tuple[int, float]:
-    """a ngắn hơn b. Tìm l để a[k] khớp b[k+l] nhất (|Pearson| lớn nhất). Trả (l, r)."""
+def best_lag(a: np.ndarray, b: np.ndarray, min_overlap: float = 0.5) -> tuple[int, float]:
+    """Tìm độ dời L (mẫu) để a[k] khớp b[k+L] nhất: |hệ số Pearson| lớn nhất trên phần chồng nhau.
+    L được âm (a bắt đầu trước b) và phần chồng chỉ cần ≥ min_overlap độ dài chuỗi ngắn hơn, vì file lực
+    thường dài hơn hoặc lệch ra ngoài đoạn ghi. Trả (L, r)."""
     m, n = a.size, b.size
     a = a - a.mean()
-    sa = a.std()
-    if m < 10 or n < m or sa == 0:
+    b = b - b.mean()
+    if min(m, n) < 10 or a.std() == 0 or b.std() == 0:
         raise ValueError("Tín hiệu quá ngắn hoặc phẳng")
     size = 1 << int(np.ceil(np.log2(n + m)))
-    cross = np.fft.irfft(np.fft.rfft(b, size) * np.conj(np.fft.rfft(a, size)), size)[: n - m + 1]
-    cb = np.concatenate([[0.0], np.cumsum(b)])
-    cb2 = np.concatenate([[0.0], np.cumsum(b * b)])
-    sb = cb[m:] - cb[:-m]
-    sb2 = cb2[m:] - cb2[:-m]
-    var_b = np.maximum(sb2 / m - (sb / m) ** 2, 1e-30)
-    r = cross / (m * sa * np.sqrt(var_b))            # a đã trừ trung bình nên không cần trừ thêm
-    r[var_b < 1e-24] = 0
-    li = int(np.argmax(np.abs(r)))
-    return li, float(r[li])
+    c = np.fft.irfft(np.fft.rfft(b, size) * np.conj(np.fft.rfft(a, size)), size)
+    lags = np.arange(-(m - 1), n)
+    sab = c[lags % size]                         # Σ a[k]·b[k+L] trên phần chồng (ngoài là 0)
+    ca, ca2 = np.concatenate([[0.0], np.cumsum(a)]), np.concatenate([[0.0], np.cumsum(a * a)])
+    cb, cb2 = np.concatenate([[0.0], np.cumsum(b)]), np.concatenate([[0.0], np.cumsum(b * b)])
+    k0 = np.maximum(0, -lags)                    # đoạn k của a
+    k1 = np.minimum(m, n - lags)
+    nn = (k1 - k0).astype(float)
+    sa, saa = ca[k1] - ca[k0], ca2[k1] - ca2[k0]
+    sb, sbb = cb[k1 + lags] - cb[k0 + lags], cb2[k1 + lags] - cb2[k0 + lags]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cov = sab - sa * sb / nn
+        va = saa - sa * sa / nn
+        vb = sbb - sb * sb / nn
+        r = cov / np.sqrt(va * vb)
+    ok = (nn >= max(10, min_overlap * min(m, n))) & (va > 1e-30) & (vb > 1e-30) & np.isfinite(r)
+    if not ok.any():
+        raise ValueError("Hai chuỗi không đủ phần chồng nhau")
+    score = np.where(ok, np.abs(r), -1)
+    i = int(np.argmax(score))
+    return int(lags[i]), float(r[i])
 
 
 async def _ssc_grid(con, r, pad_s: float = 0.0):
@@ -488,12 +501,8 @@ async def _auto_align(con, r, source: str) -> dict:
         raise HTTPException(409, "Tín hiệu của cục trong đoạn ghi toàn giá trị lỗi")
     y = np.nan_to_num(y, nan=float(np.nanmedian(y)))
     try:
-        if fn <= n:
-            lag, corr = best_lag(fgrid, y)          # file lực nằm trong đoạn ghi
-            offset = g0 + lag * GRID - fg0
-        else:
-            lag, corr = best_lag(y, fgrid)          # đoạn ghi nằm trong file lực
-            offset = g0 - (fg0 + lag * GRID)
+        lag, corr = best_lag(fgrid, y)              # fgrid[k] ứng với y[k + lag]
+        offset = g0 + lag * GRID - fg0
     except ValueError as e:
         raise HTTPException(400, f"Không căn tự động được: {e}")
     await con.execute("UPDATE calib_series SET offset_s = $3, align = 'auto', corr = $4 WHERE run_id = $1 AND source = $2",
