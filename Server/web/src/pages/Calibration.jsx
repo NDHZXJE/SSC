@@ -165,6 +165,72 @@ function SeriesBox({ run, source, info, act, reload }) {
   )
 }
 
+const BR = { load: 'gia tải', peak: 'đỉnh', unload: 'dỡ tải' }  // nhánh của bậc giữ tải
+const sgn = (v, d) => (v == null ? '–' : (v > 0 ? '+' : '') + Number(v).toFixed(d))
+
+function Analysis({ a, t0 }) {
+  if (!a) return <p className="muted">{tr('Cần tín hiệu đã ghi và ít nhất một file lực đã căn thời gian.')}</p>
+  const h = a.hysteresis, c = a.press_vs_loadcell
+  const rel = t => (t0 != null && t != null ? fmt(t - t0, 1) + ' s' : '–')
+  const loadPts = a.steps.filter(s => s.branch !== 'unload').map(s => [s.sigma_mpa, s.d_rho])
+  const unlPts = a.steps.filter(s => s.branch !== 'load').map(s => [s.sigma_mpa, s.d_rho])
+  return (
+    <>
+      <div className="row" style={{ alignItems: 'stretch' }}>
+        <div className="tile" style={{ flex: '1 1 220px' }}>
+          <div className="muted">{tr('Đỉnh tải')} ({tr(SRC[a.source])})</div>
+          <div style={{ fontSize: 22 }}><strong>{fmt(a.f_max_kn, 2)} kN</strong></div>
+          <div className="muted">σ<sub>max</sub> = {fmt(a.sigma_max_mpa, 3)} MPa · Δρ = {a.d_rho_peak?.toPrecision(4)} Ω·m · {tr('lúc')} {rel(a.t_peak)}</div>
+          <div className="muted">{tr('Gia tải')} {fmt(a.load_time_s, 1)} s · {tr('dỡ tải')} {fmt(a.unload_time_s, 1)} s</div>
+        </div>
+        <div className="tile" style={{ flex: '1 1 220px' }}>
+          <div className="muted">{tr('Độ trễ gia tải – dỡ tải (vòng trễ)')}</div>
+          {h ? <>
+            <div style={{ fontSize: 22 }}><strong>{fmt(h.max_pct, 2)} %</strong> <span className="muted" style={{ fontSize: 14 }}>{tr('của Δρ đỉnh')}</span></div>
+            <div className="muted">{tr('lớn nhất tại σ = {s} MPa: Δρ lệch {d} Ω·m ≈ {m} MPa', { s: fmt(h.at_mpa, 2), d: h.max_abs.toPrecision(3), m: fmt(h.max_mpa, 3) })}</div>
+            {h.residual != null && <div className="muted">{tr('Còn lại sau khi dỡ hết')}: {h.residual.toPrecision(3)} Ω·m ({fmt(h.residual_pct, 2)} %)</div>}
+            <div className="muted">{h.from_steps ? tr('tính từ các bậc giữ tải') : tr('tính trên đường liên tục')}</div>
+          </> : <div className="muted">{tr('Chưa đủ dữ liệu cả hai nhánh.')}</div>}
+        </div>
+        <div className="tile" style={{ flex: '1 1 220px' }}>
+          <div className="muted">{tr('Trễ thời gian của ρ so với lực')}</div>
+          <div style={{ fontSize: 22 }}><strong>{a.lag_s != null ? sgn(a.lag_s, 1) + ' s' : '–'}</strong></div>
+          <div className="muted">{tr('dương: ρ đổi chậm hơn lực')} · r = {fmt(a.lag_corr, 3)}</div>
+        </div>
+        <div className="tile" style={{ flex: '1 1 220px' }}>
+          <div className="muted">{tr('Lệch load cell so với máy nén')}</div>
+          {c ? <>
+            <div style={{ fontSize: 22 }}><strong>{sgn(c.peak_diff_pct, 2)} %</strong> <span className="muted" style={{ fontSize: 14 }}>{tr('tại đỉnh')}</span></div>
+            <div className="muted">{tr('Đỉnh')}: {fmt(c.f_max_press, 2)} / {fmt(c.f_max_loadcell, 2)} kN ({sgn(c.peak_diff_kn, 3)} kN)</div>
+            {c.max_diff_kn != null && <div className="muted">{tr('Lệch lớn nhất')} {sgn(c.max_diff_kn, 3)} kN ({sgn(c.max_diff_pct, 2)} %) {tr('tại')} {fmt(c.at_kn, 1)} kN · {tr('trung bình')} {sgn(c.mean_diff_pct, 2)} %</div>}
+            {Math.abs(c.peak_dt_s) >= 0.2 && <div className="muted">{tr('Đỉnh load cell lệch {s} s so với máy nén: kiểm tra căn thời gian', { s: sgn(c.peak_dt_s, 1) })}</div>}
+          </> : <div className="muted">{tr('Nhập và căn cả file load cell để so.')}</div>}
+        </div>
+      </div>
+
+      {a.steps.length > 0 && <div className="row" style={{ alignItems: 'flex-start', marginTop: 12 }}>
+        <table style={{ flex: '1 1 520px' }}>
+          <thead><tr><th>#</th><th>{tr('Nhánh')}</th><th>{tr('Lúc')}</th><th>{tr('Giữ (s)')}</th><th>{tr('Máy nén (kN)')}</th><th>{tr('Load cell (kN)')}</th>
+            <th>{tr('Lệch')}</th><th>σ (MPa)</th><th>ρ (Ω·m)</th><th>Δρ</th></tr></thead>
+          <tbody>{a.steps.map((s, i) => (
+            <tr key={i}>
+              <td>{i + 1}</td><td><span className={'badge' + (s.branch === 'peak' ? ' warn' : '')}>{tr(BR[s.branch])}</span></td>
+              <td>{rel(s.t_from)}</td><td>{fmt(s.dur_s, 1)}</td>
+              <td>{fmt(s.f_press_kn, 2)}</td><td>{fmt(s.f_loadcell_kn, 2)}</td>
+              <td>{s.diff_kn != null ? `${sgn(s.diff_kn, 3)} kN (${sgn(s.diff_pct, 2)} %)` : '–'}</td>
+              <td>{fmt(s.sigma_mpa, 3)}</td><td>{fmt(s.rho, 4)}</td><td>{s.d_rho?.toPrecision(4) ?? '–'}</td>
+            </tr>))}</tbody>
+        </table>
+        <div style={{ flex: '1 1 360px' }}>
+          <Scatter pts={loadPts} ghost={unlPts} xLabel={tr('σ (MPa)')} yLabel={tr('Δρ (Ω·m)')} height={220} />
+          <div className="muted">{tr('Điểm xanh: bậc gia tải và đỉnh · điểm mờ: bậc dỡ tải')}</div>
+        </div>
+      </div>}
+      {!a.steps.length && <p className="muted">{tr('Không thấy bậc giữ tải nào (gia tải liên tục): vòng trễ tính trên đường liên tục.')}</p>}
+    </>
+  )
+}
+
 function StaticRun({ runId, sensor, act }) {
   const [d, setD] = useState(null)
   const [fitOpt, setFitOpt] = useState({ source: 'press', branch: 'loading', sigma_max_mpa: '' })
@@ -243,7 +309,12 @@ function StaticRun({ runId, sensor, act }) {
           </div>))}
       </Step>
 
-      <Step n="5" title={tr('Khớp mô hình Δρ = K·σ')} done={!!m}
+      <Step n="5" title={tr('Kết quả tự động')} done={!!d.analysis}
+        hint={tr('Hệ thống tự tìm đỉnh lực, chia nhánh gia tải / dỡ tải, tìm các bậc giữ tải (lực gần như không đổi ≥ 2 s) và gán lực, σ, ρ cho từng bậc.')}>
+        <Analysis a={d.analysis} t0={d.trace?.t?.[0]} />
+      </Step>
+
+      <Step n="6" title={tr('Khớp mô hình Δρ = K·σ')} done={!!m}
         hint={tr('ρ(0) lấy từ đoạn chưa tải đầu bản ghi. Mặc định chỉ dùng nhánh gia tải và bỏ điểm σ > 20% fc.')}>
         <div className="row">
           <label>{tr('Lực dùng để tính σ')}<select value={fitOpt.source} onChange={e => setFitOpt({ ...fitOpt, source: e.target.value })}>

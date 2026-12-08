@@ -578,6 +578,171 @@ def _sub(a: np.ndarray, n: int = 1500) -> np.ndarray:
     return a if a.size <= n else a[np.linspace(0, a.size - 1, n).astype(int)]
 
 
+def _smooth(x: np.ndarray, w: int) -> np.ndarray:
+    if w <= 1 or x.size < w:
+        return x
+    k = np.ones(w) / w
+    pad = np.pad(x, (w // 2, w - 1 - w // 2), mode="edge")
+    return np.convolve(pad, k, mode="valid")
+
+
+def _plateaus(f: np.ndarray, fmax: float, dt: float = GRID, min_s: float = 2.0) -> list[tuple[int, int]]:
+    """Các đoạn giữ tải: lực gần như không đổi (|dF/dt| < 1% Fmax/s) ít nhất min_s giây và F > 3% Fmax."""
+    fs = _smooth(np.nan_to_num(f, nan=0.0), max(1, int(0.5 / dt)))
+    rate = np.abs(np.gradient(fs, dt))
+    hold = (rate < 0.01 * fmax) & (fs > 0.03 * fmax) & np.isfinite(f)
+    out, i = [], 0
+    while i < hold.size:
+        if hold[i]:
+            j = i
+            while j < hold.size and hold[j]:
+                j += 1
+            if (j - i) * dt >= min_s:
+                # gộp với đoạn trước nếu cùng mức lực (một bậc bị gợn chia đôi)
+                if out and (i - out[-1][1]) * dt < 1.0 and abs(np.nanmean(f[i:j]) - np.nanmean(f[out[-1][0]:out[-1][1]])) < 0.02 * fmax:
+                    out[-1] = (out[-1][0], j)
+                else:
+                    out.append((i, j))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def analyze_static(tq: np.ndarray, rho: np.ndarray, fp: np.ndarray, fl: np.ndarray | None, area_mm2: float) -> dict | None:
+    """Phân tích tự động một lần nén: đỉnh lực, nhánh gia/dỡ tải, các bậc giữ tải, độ trễ (vòng trễ và
+    trễ thời gian), lệch máy nén – load cell. fp: lực máy nén (kN), fl: lực load cell (kN) hoặc None."""
+    f = fp if np.isfinite(fp).sum() >= 10 else fl
+    if f is None or np.isfinite(f).sum() < 10:
+        return None
+    src = "press" if f is fp else "loadcell"
+    fmax = float(np.nanmax(f))
+    if fmax <= 0:
+        return None
+    ipk = int(np.nanargmax(f))
+    rho0 = _baseline(rho, f)
+    if rho0 is None:
+        return None
+    d = rho - rho0
+    sig = f * 1000.0 / area_mm2
+    out = {"source": src, "f_max_kn": fmax, "t_peak": float(tq[ipk]), "sigma_max_mpa": float(sig[ipk]), "rho0": rho0}
+    # đỉnh: lấy trung bình đoạn giữ quanh đỉnh (lực ≥ 98% Fmax) cho ổn định
+    top = np.isfinite(f) & (f >= 0.98 * fmax) & np.isfinite(d)
+    out["d_rho_peak"] = float(np.mean(d[top])) if top.any() else _f(d[ipk])
+    # trễ thời gian của ρ so với lực: độ dời (±5 s) làm Δρ(t + τ) tương quan với F(t) mạnh nhất
+    loaded = np.flatnonzero(np.isfinite(f) & (f > 0.02 * fmax))
+    if loaded.size >= 30:
+        a0, a1 = loaded[0], loaded[-1] + 1
+        best = (0.0, 0)
+        for sh in range(-50, 51):
+            lo, hi = max(a0, -sh), min(a1, f.size - sh)
+            if hi - lo < 30:
+                continue
+            x, y = f[lo:hi], d[lo + sh:hi + sh]
+            okk = np.isfinite(x) & np.isfinite(y)
+            if okk.sum() < 30 or np.std(x[okk]) == 0 or np.std(y[okk]) == 0:
+                continue
+            rr = abs(float(np.corrcoef(x[okk], y[okk])[0, 1]))
+            if rr > best[0]:
+                best = (rr, sh)
+        out["lag_s"] = best[1] * GRID          # dương: ρ đổi chậm hơn lực
+        out["lag_corr"] = best[0]
+    # lúc lực bắt đầu tăng và lúc dỡ xong (5% Fmax)
+    above = np.flatnonzero(np.isfinite(f) & (f > 0.05 * fmax))
+    out["t_load_start"] = float(tq[above[0]]) if above.size else None
+    out["t_unload_end"] = float(tq[above[-1]]) if above.size else None
+    out["load_time_s"] = float(tq[ipk] - tq[above[0]]) if above.size else None
+    out["unload_time_s"] = float(tq[above[-1]] - tq[ipk]) if above.size else None
+
+    # vòng trễ: Δρ nhánh dỡ − Δρ nhánh gia tại cùng σ (10…90% σmax)
+    ok = np.isfinite(sig) & np.isfinite(d)
+    li = np.flatnonzero(ok & (np.arange(f.size) <= ipk) & (f > 0.02 * fmax))
+    ui = np.flatnonzero(ok & (np.arange(f.size) >= ipk) & (f > 0.02 * fmax))
+    hyst = None
+    if li.size >= 10 and ui.size >= 10:
+        levels = np.linspace(0.1, 0.9, 9) * out["sigma_max_mpa"]
+
+        def branch(ix):
+            o = np.argsort(sig[ix], kind="stable")
+            s_, d_ = sig[ix][o], d[ix][o]
+            # trung bình các điểm trùng σ (bậc giữ tải) để interp không bị lệch
+            us_, inv = np.unique(np.round(s_, 4), return_inverse=True)
+            dm = np.bincount(inv, weights=d_) / np.bincount(inv)
+            return np.interp(levels, us_, dm, left=np.nan, right=np.nan)
+
+        dl, du = branch(li), branch(ui)
+        diff = du - dl
+        good = np.isfinite(diff)
+        if good.any():
+            span = abs(out["d_rho_peak"] or 0) or float(np.nanmax(np.abs(d)))
+            k = int(np.nanargmax(np.abs(np.where(good, diff, np.nan))))
+            hyst = {
+                "levels_mpa": [_f(x, 4) for x in levels], "load": [_f(x) for x in dl], "unload": [_f(x) for x in du],
+                "max_abs": float(abs(diff[k])), "at_mpa": float(levels[k]),
+                "max_pct": float(abs(diff[k]) / span * 100) if span else None,
+                # chênh lệch quy ra ứng suất: cùng Δρ thì σ dỡ tải lệch bao nhiêu (dùng độ dốc trung bình)
+                "max_mpa": float(abs(diff[k]) / abs(out["d_rho_peak"]) * out["sigma_max_mpa"]) if out["d_rho_peak"] else None,
+            }
+            # Δρ còn lại sau khi dỡ hết (5 s cuối có lực < 2% Fmax sau đỉnh)
+            after = np.flatnonzero(np.isfinite(d) & (np.arange(f.size) > ipk) & (f < 0.02 * fmax))
+            if after.size >= 20:
+                hyst["residual"] = float(np.median(d[after[-50:]]))
+                hyst["residual_pct"] = float(abs(hyst["residual"]) / span * 100) if span else None
+    out["hysteresis"] = hyst
+
+    # các bậc giữ tải: tự gán F (máy nén, load cell), σ, ρ, Δρ
+    steps = []
+    for a, b in _plateaus(f, fmax):
+        m = slice(a + int(0.2 * (b - a)), b - int(0.2 * (b - a)) or b)   # bỏ 20% đầu/cuối bậc
+        fpm = float(np.nanmean(fp[m])) if np.isfinite(fp[m]).any() else None
+        flm = float(np.nanmean(fl[m])) if fl is not None and np.isfinite(fl[m]).any() else None
+        fm = fpm if src == "press" else flm
+        steps.append({
+            "t_from": float(tq[a]), "t_to": float(tq[b - 1]), "dur_s": float((b - a) * GRID),
+            "branch": "peak" if np.nanmean(f[a:b]) >= 0.97 * fmax else ("load" if b <= ipk else "unload"),
+            "f_press_kn": _f(fpm), "f_loadcell_kn": _f(flm),
+            "diff_kn": _f(flm - fpm) if fpm is not None and flm is not None else None,
+            "diff_pct": _f((flm - fpm) / fpm * 100) if fpm and flm is not None else None,
+            "sigma_mpa": _f(fm * 1000 / area_mm2) if fm is not None else None,
+            "rho": _f(np.nanmean(rho[m])), "d_rho": _f(np.nanmean(d[m])), "rho_std": _f(np.nanstd(rho[m])),
+        })
+    out["steps"] = steps
+    # có bậc giữ tải ở cả hai nhánh: vòng trễ tính trên các bậc (chính xác hơn đường liên tục)
+    ls = [x for x in steps if x["branch"] == "load" and x["sigma_mpa"] is not None]
+    us_ = [x for x in steps if x["branch"] == "unload" and x["sigma_mpa"] is not None]
+    if len(ls) >= 2 and len(us_) >= 2 and out["hysteresis"] is not None:
+        pairs = []
+        for u in us_:
+            l = min(ls, key=lambda x: abs(x["sigma_mpa"] - u["sigma_mpa"]))
+            if abs(l["sigma_mpa"] - u["sigma_mpa"]) <= 0.03 * out["sigma_max_mpa"]:
+                pairs.append((u["sigma_mpa"], u["d_rho"] - l["d_rho"]))
+        if pairs:
+            h = out["hysteresis"]
+            span = abs(out["d_rho_peak"] or 0)
+            sm, dm = max(pairs, key=lambda p: abs(p[1]))
+            h.update({"from_steps": True, "max_abs": abs(dm), "at_mpa": sm,
+                      "max_pct": abs(dm) / span * 100 if span else None,
+                      "max_mpa": abs(dm) / span * out["sigma_max_mpa"] if span else None,
+                      "pairs": [[_f(a, 4), _f(b)] for a, b in sorted(pairs)]})
+
+    # máy nén – load cell: tại đỉnh và trên toàn bộ đoạn có tải
+    if fl is not None and np.isfinite(fl).sum() >= 10 and np.isfinite(fp).sum() >= 10:
+        both = np.isfinite(fp) & np.isfinite(fl) & (fp > 0.05 * fmax)
+        cmp = {"f_max_press": float(np.nanmax(fp)), "f_max_loadcell": float(np.nanmax(fl))}
+        cmp["peak_diff_kn"] = cmp["f_max_loadcell"] - cmp["f_max_press"]
+        cmp["peak_diff_pct"] = cmp["peak_diff_kn"] / cmp["f_max_press"] * 100 if cmp["f_max_press"] else None
+        cmp["peak_dt_s"] = float(tq[int(np.nanargmax(fl))] - tq[int(np.nanargmax(fp))])
+        if both.sum() >= 10:
+            diff = fl[both] - fp[both]
+            j = int(np.argmax(np.abs(diff)))
+            cmp.update({"max_diff_kn": float(diff[j]), "max_diff_pct": float(diff[j] / fp[both][j] * 100),
+                        "at_kn": float(fp[both][j]), "mean_diff_kn": float(np.mean(diff)),
+                        "mean_diff_pct": float(np.mean(diff / fp[both]) * 100),
+                        "rms_diff_kn": float(np.sqrt(np.mean(diff ** 2)))})
+        out["press_vs_loadcell"] = cmp
+    return out
+
+
 @router.get("/calib/runs/{rid}/static")
 async def static_view(rid: int, _=Depends(current_user)):
     async with db.pool.acquire() as con:
@@ -603,10 +768,17 @@ async def static_view(rid: int, _=Depends(current_user)):
             tq = g0 + np.arange(n) * GRID
             idx = _sub(np.arange(n), 3000)
             tr = {"t": [_f(x, 2) for x in tq[idx]], "us": [_f(x) for x in us_g[idx]], "rho": [_f(x) for x in rho_g[idx]]}
+            full = {}
             for s in series:
                 if s["offset_s"] is not None:
-                    tr[s["source"]] = [_f(x, 4) for x in _series_on(s, tq[idx])]
+                    full[s["source"]] = _series_on(s, tq)
+                    tr[s["source"]] = [_f(x, 4) for x in full[s["source"]][idx]]
             out["trace"] = tr
+            nan = np.full(n, np.nan)
+            if full and r["load_area_mm2"]:
+                rho_use = rho_g if np.isfinite(rho_g).any() else us_g
+                out["analysis"] = analyze_static(tq, rho_use, full.get("press", nan), full.get("loadcell"),
+                                                 float(r["load_area_mm2"]))
     return out
 
 
@@ -680,6 +852,9 @@ async def fit_static(rid: int, body: FitStaticIn, _=Depends(admin_user)):
         t_c = float(temp) if temp is not None else 20.0
         w = float(r["moisture_pct"] or 0)
         comp = _compare(series, tq)
+        by = {x["source"]: x for x in series if x["offset_s"] is not None}
+        analysis = analyze_static(tq, rho_g, _series_on(by["press"], tq) if "press" in by else np.full(n, np.nan),
+                                  _series_on(by["loadcell"], tq) if "loadcell" in by else None, area)
         # điểm dỡ tải để vẽ vòng trễ
         all_ok = np.isfinite(sigma) & np.isfinite(rho_g)
         ipk = int(np.nanargmax(np.where(all_ok, f, -np.inf)))
@@ -691,6 +866,7 @@ async def fit_static(rid: int, body: FitStaticIn, _=Depends(admin_user)):
             "points": [[_f(a, 4), _f(b, 6)] for a, b in zip(_sub(x, 400), _sub(d, 400))],
             "unloading": [[_f(a, 4), _f(b, 6)] for a, b in zip(_sub(sigma[unl], 300), _sub(rho_g[unl] - rho0, 300))],
             "loadcell": comp,
+            "analysis": analysis,
         }
         m = await con.fetchrow(
             """INSERT INTO calib_models (sensor_id, run_id, kind, k, rho0, rho0_ref, temp, moisture, r2, rmse_mpa, params)
