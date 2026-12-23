@@ -67,6 +67,7 @@ class Ingest:
         self.rec_win: dict[int, list[tuple[float, float]]] = {}
         self.connected = False
         self.stats = {"packets": 0, "samples": 0, "errors": 0, "despiked": 0}
+        self.last_packet: float | None = None   # giờ máy (giây) lúc nhận gói dữ liệu gần nhất
         self.tasks: list[asyncio.Task] = []
 
     # ---------- lifecycle ----------
@@ -223,6 +224,7 @@ class Ingest:
         self._mark_seen(device_id)
         ctx = await self._get_ctx(device_id)
         self.stats["packets"] += 1
+        self.last_packet = time.time()
         if ctx is None:
             return  # chưa gán cục: chỉ cập nhật trạng thái online
         us, n_fix = self.despiker.apply(ctx.sensor_id, np.asarray(d["us"], dtype=float))

@@ -11,6 +11,7 @@ import Devices from './pages/Devices'
 import Admin from './pages/Admin'
 import DataEntry from './pages/DataEntry'
 import Library from './pages/Library'
+import ServerStatus from './pages/ServerStatus'
 
 function useHash() {
   const [hash, setHash] = useState(location.hash || '#/')
@@ -34,6 +35,7 @@ function App() {
   else if (page === 'calib') body = <Calibration sensorId={arg ? Number(arg) : null} />
   else if (page === 'devices') body = <Devices />
   else if (page === 'admin') body = <Admin />
+  else if (page === 'server') body = <ServerStatus />
   else if (page === 'data') body = <DataEntry />
   else if (page === 'library') body = <Library id={arg ? Number(arg) : null} />
   else body = <Overview />
@@ -51,6 +53,7 @@ function App() {
           {link('#/calib', t('Hiệu chuẩn'))}
           {link('#/devices', t('Thiết bị'))}
           {user?.role === 'admin' && link('#/data', t('Nhập dữ liệu'))}
+          {user?.role === 'admin' && link('#/server', t('Máy chủ'))}
           {user?.role === 'admin' && link('#/admin', t('Quản trị'))}
         </nav>
         <span className="who">
