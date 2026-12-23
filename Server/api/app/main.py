@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from . import config, db
 from .auth import admin_user, current_user, ensure_admin, hash_password, make_token, verify_password
-from . import ai_api, library, mqtt_ws, ota, recordings
+from . import ai_api, library, mqtt_ws, ota, recordings, sysmon
 from .ingest import ingest
 from .model import fit_linear, k_from_rho0, rho0_to_ref
 
@@ -33,8 +33,10 @@ async def lifespan(app: FastAPI):
     await ensure_admin()
     await ingest.start()
     drift_task = asyncio.create_task(ai_api.drift_loop())
+    sysmon_task = asyncio.create_task(sysmon.sample_loop())
     yield
     drift_task.cancel()
+    sysmon_task.cancel()
     await ingest.stop()
     await db.close()
 
@@ -648,6 +650,7 @@ app.include_router(ota.router)      # nạp firmware OTA: /api/firmware, /api/ot
 app.include_router(ai_api.router)   # mô hình AI lai: /api/ai/*, /api/sensors/{id}/models/hybrid, ...
 app.include_router(library.router)  # quản lý dữ liệu theo cục: /api/library, phiên ghi, thí nghiệm
 app.include_router(recordings.router)  # đoạn ghi của dao động ký: /api/sensors/{id}/recordings
+app.include_router(sysmon.router)   # trạng thái máy chủ: /api/server
 app.include_router(mqtt_ws.router)  # MQTT qua WebSocket: wss://<domain>/mqtt cho node ở mạng bất kỳ
 
 

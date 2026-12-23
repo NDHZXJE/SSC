@@ -35,6 +35,12 @@ docker compose up -d --build
    Không có máy nén: **Tạo nhanh từ Eq.14** (đo ρ(0) lúc không tải, lấy K theo Eq. 14 của bài Measurement 2026).
 4. **Tổng quan / trang cục**: trạng thái online, ρ, σ, tải (kN) trực tiếp, lịch sử, xuất CSV/Parquet.
 
+### Trang "Máy chủ" (web, quản trị)
+
+Xem CPU, RAM, ổ đĩa, nhiệt độ, database, MQTT, nhịp gói dữ liệu và mạch online, có cảnh báo khi vượt ngưỡng.
+Biểu đồ giữ 1 giờ gần nhất trong bộ nhớ (mất khi khởi động lại API). Code: `api/app/sysmon.py`, `web/src/pages/ServerStatus.jsx`.
+Số liệu lấy từ chính máy chủ, nên khi máy tắt hoặc mất mạng thì trang này cũng không mở được.
+
 ## Định dạng gói MQTT (firmware phải gửi đúng)
 
 `ssc/<id-thiết-bị>/data`, mỗi giây 1 gói, QoS 0:
