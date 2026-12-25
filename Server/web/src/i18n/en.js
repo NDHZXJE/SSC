@@ -656,4 +656,11 @@ export default {
  "Toàn màn hình": "Full screen",
  "Thoát toàn màn hình": "Exit full screen",
  "Lăn chuột: thời gian/ô · Shift+lăn hoặc lăn trên cột số bên trái: biên độ/ô · Kéo ngang: dời thời gian · Kéo dọc: dời vị trí · Nhấp đúp: đặt lại": "Wheel: time/div · Shift+wheel or wheel over the left scale: volts/div · Drag sideways: move in time · Drag up/down: position · Double-click: reset",
+ "Video dựng 3D: cục SSC mở ra, lộ bo mạch và hai điện cực trong bê tông": "3D render video: the SSC block opens to show its circuit board and the two electrodes in the concrete",
+ "Dừng video": "Pause video",
+ "Phát video": "Play video",
+ "Khối bê tông nhìn xuyên thấu, dòng điện chạy giữa hai điện cực": "See-through view of the concrete block with current flowing between the two electrodes",
+ "Bo mạch của node IoT nhìn cận cảnh": "Close-up of the IoT node circuit board",
+ "Các lớp của một cục SSC tháo rời: nắp hộp, bo mạch, kẹp điện cực, gioăng, đế hộp và khối bê tông": "Exploded view of an SSC block: cover, circuit board, electrode clips, gasket, base and concrete block",
+ "Cấu tạo một cục SSC": "Inside an SSC block",
 }
