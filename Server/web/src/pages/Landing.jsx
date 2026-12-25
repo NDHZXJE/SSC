@@ -47,10 +47,9 @@ function SignalTrace({ t }) {
   )
 }
 
-// Video render cục SSC. Máy tắt hiệu ứng thì chỉ hiện ảnh tĩnh, bấm nút mới chạy.
+// Video render cục SSC: luôn tự chạy và lặp, kể cả khi máy tắt hiệu ứng (có nút dừng).
 function HeroVideo() {
   const ref = useRef(null)
-  const [still] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
   const [playing, setPlaying] = useState(false)
   const toggle = () => {
     const v = ref.current
@@ -60,7 +59,7 @@ function HeroVideo() {
   return (
     <div className="hero-video">
       <video ref={ref} src="/media/ssc-reveal.mp4" poster="/media/ssc-reveal-poster.webp" width="1920" height="1080"
-        autoPlay={!still} preload={still ? 'none' : 'auto'} muted loop playsInline
+        autoPlay preload="auto" muted loop playsInline
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
         aria-label={tr('Video dựng 3D: cục SSC mở ra, lộ bo mạch và hai điện cực trong bê tông')} />
       <button type="button" className="hv-toggle" onClick={toggle} aria-label={playing ? tr('Dừng video') : tr('Phát video')}>
