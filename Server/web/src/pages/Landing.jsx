@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, auth } from '../api'
 import './landing.css'
-import { SensorScene } from './SensorScene'
 import { AppsHub } from './AppsHub'
 import { t as tr, useLang, LangSwitch, locale, getLang } from '../i18n'
 
@@ -44,6 +43,29 @@ function SignalTrace({ t }) {
         <polyline points={pts.join(' ')} className="wave" />
       </svg>
       <div className="trace-foot mono"><span>ρ (Ω·m)</span><span>{tr('8 giây gần nhất')}</span></div>
+    </div>
+  )
+}
+
+// Video render cục SSC. Máy tắt hiệu ứng thì chỉ hiện ảnh tĩnh, bấm nút mới chạy.
+function HeroVideo() {
+  const ref = useRef(null)
+  const [still] = useState(() => matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const [playing, setPlaying] = useState(false)
+  const toggle = () => {
+    const v = ref.current
+    if (v.paused) v.play().catch(() => {})
+    else v.pause()
+  }
+  return (
+    <div className="hero-video">
+      <video ref={ref} src="/media/ssc-reveal.mp4" poster="/media/ssc-reveal-poster.webp" width="1920" height="1080"
+        autoPlay={!still} preload={still ? 'none' : 'auto'} muted loop playsInline
+        onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
+        aria-label={tr('Video dựng 3D: cục SSC mở ra, lộ bo mạch và hai điện cực trong bê tông')} />
+      <button type="button" className="hv-toggle" onClick={toggle} aria-label={playing ? tr('Dừng video') : tr('Phát video')}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={playing ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5l11 7-11 7z'} /></svg>
+      </button>
     </div>
   )
 }
@@ -102,8 +124,10 @@ function LoginPanel({ onClose }) {
 }
 
 const STEPS = [
-  ['01', 'Cục SSC', 'Bê tông pha sợi carbon. Khi chịu nén, mạng sợi dẫn điện khít lại và điện trở suất ρ thay đổi.'],
-  ['02', 'Node IoT', 'Vi điều khiển (MCU) với ADC 24-bit đọc điện áp hai đầu điện cực 100 lần mỗi giây, gửi qua Wi-Fi.'],
+  ['01', 'Cục SSC', 'Bê tông pha sợi carbon. Khi chịu nén, mạng sợi dẫn điện khít lại và điện trở suất ρ thay đổi.',
+    { src: '/media/ssc-block-xray.webp', alt: 'Khối bê tông nhìn xuyên thấu, dòng điện chạy giữa hai điện cực' }],
+  ['02', 'Node IoT', 'Vi điều khiển (MCU) với ADC 24-bit đọc điện áp hai đầu điện cực 100 lần mỗi giây, gửi qua Wi-Fi.',
+    { src: '/media/ssc-node-board.webp', alt: 'Bo mạch của node IoT nhìn cận cảnh' }],
   ['03', 'Server và AI', 'Tính ρ, bù nhiệt độ và độ ẩm, áp mô hình hiệu chuẩn riêng của từng cục để ra ứng suất và tải.'],
   ['04', 'Web giám sát', 'Xem trực tiếp từng cục, hiệu chuẩn trên máy nén, quản lý thiết bị và xuất dữ liệu.'],
 ]
@@ -209,7 +233,7 @@ export default function Landing({ openLogin = false }) {
         </div>
         <div className="hero-visual">
           <div className="glow-bg" style={{ opacity: 0.35 + 0.4 * L }} />
-          <SensorScene />
+          <HeroVideo />
           <SignalTrace t={t} />
         </div>
       </section>
@@ -224,8 +248,9 @@ export default function Landing({ openLogin = false }) {
       <section id="how" className="how">
         <h2>{tr('Từ lực nén đến số liệu trên màn hình')}</h2>
         <div className="steps">
-          {STEPS.map(([n, h, d], i) => (
+          {STEPS.map(([n, h, d, img], i) => (
             <div className="step" key={n}>
+              {img && <img className="step-img" src={img.src} alt={tr(img.alt)} width="1280" height="720" loading="lazy" />}
               <span className="num">{n}</span>
               <h3>{tr(h)}</h3>
               <p>{tr(d)}</p>
@@ -240,9 +265,15 @@ export default function Landing({ openLogin = false }) {
       </section>
 
       <section id="features" className="features">
-        {FEATURES.map(([h, d]) => (
-          <div className="feature" key={h}><h3>{tr(h)}</h3><p>{tr(d)}</p></div>
-        ))}
+        <figure className="feature-fig">
+          <img src="/media/ssc-exploded.webp" alt={tr('Các lớp của một cục SSC tháo rời: nắp hộp, bo mạch, kẹp điện cực, gioăng, đế hộp và khối bê tông')} width="1050" height="1400" loading="lazy" />
+          <figcaption>{tr('Cấu tạo một cục SSC')}</figcaption>
+        </figure>
+        <div className="feature-list">
+          {FEATURES.map(([h, d]) => (
+            <div className="feature" key={h}><h3>{tr(h)}</h3><p>{tr(d)}</p></div>
+          ))}
+        </div>
       </section>
 
       <section id="about" className="about">

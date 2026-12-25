@@ -846,4 +846,11 @@ export default {
  "Không thấy bậc giữ tải nào (gia tải liên tục): vòng trễ tính trên đường liên tục.": "保持段が見つかりません（連続載荷）：ヒステリシスは連続曲線から算出します。",
  "Kết quả tự động": "自動解析結果",
  "Hệ thống tự tìm đỉnh lực, chia nhánh gia tải / dỡ tải, tìm các bậc giữ tải (lực gần như không đổi ≥ 2 s) và gán lực, σ, ρ cho từng bậc.": "荷重ピークを検出し、載荷／除荷に分け、保持段（2 秒以上ほぼ一定の荷重）を見つけて各段に荷重・σ・ρ を割り当てます。",
+ "Video dựng 3D: cục SSC mở ra, lộ bo mạch và hai điện cực trong bê tông": "3Dレンダリング動画：SSCブロックが開き、基板とコンクリート内の2枚の電極が見える",
+ "Dừng video": "動画を停止",
+ "Phát video": "動画を再生",
+ "Khối bê tông nhìn xuyên thấu, dòng điện chạy giữa hai điện cực": "コンクリートブロックの透視図。2枚の電極間を電流が流れる",
+ "Bo mạch của node IoT nhìn cận cảnh": "IoTノード基板のクローズアップ",
+ "Các lớp của một cục SSC tháo rời: nắp hộp, bo mạch, kẹp điện cực, gioăng, đế hộp và khối bê tông": "SSCブロックの分解図：カバー、基板、電極クリップ、ガスケット、ベース、コンクリートブロック",
+ "Cấu tạo một cục SSC": "SSCブロックの構造",
 }

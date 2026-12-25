@@ -846,4 +846,11 @@ export default {
  "Không thấy bậc giữ tải nào (gia tải liên tục): vòng trễ tính trên đường liên tục.": "No hold steps found (continuous loading): hysteresis is computed on the continuous curve.",
  "Kết quả tự động": "Automatic results",
  "Hệ thống tự tìm đỉnh lực, chia nhánh gia tải / dỡ tải, tìm các bậc giữ tải (lực gần như không đổi ≥ 2 s) và gán lực, σ, ρ cho từng bậc.": "The system finds the force peak, splits loading / unloading, detects hold steps (force nearly constant for ≥ 2 s) and assigns force, σ and ρ to each step.",
+ "Video dựng 3D: cục SSC mở ra, lộ bo mạch và hai điện cực trong bê tông": "3D render video: the SSC block opens to show its circuit board and the two electrodes in the concrete",
+ "Dừng video": "Pause video",
+ "Phát video": "Play video",
+ "Khối bê tông nhìn xuyên thấu, dòng điện chạy giữa hai điện cực": "See-through view of the concrete block with current flowing between the two electrodes",
+ "Bo mạch của node IoT nhìn cận cảnh": "Close-up of the IoT node circuit board",
+ "Các lớp của một cục SSC tháo rời: nắp hộp, bo mạch, kẹp điện cực, gioăng, đế hộp và khối bê tông": "Exploded view of an SSC block: cover, circuit board, electrode clips, gasket, base and concrete block",
+ "Cấu tạo một cục SSC": "Inside an SSC block",
 }
